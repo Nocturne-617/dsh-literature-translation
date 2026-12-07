@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Literature translation",
+    "description": "Adds a sidebar panel to import a local PDF, pick a configured DSH model, translate into Chinese, and scroll the two panes independently or in sync.",
+    "detail": "docs/DETAIL.md"
+  }
+}
