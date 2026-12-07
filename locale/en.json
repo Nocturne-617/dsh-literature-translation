@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Literature translation",
-    "description": "Adds a sidebar panel to import a local PDF, pick a configured DSH model, translate into Chinese, and scroll the two panes independently or in sync.",
+    "description": "Import a local PDF, translate with a configured DSH model, mark the original text, take notes, and use a document-scoped chat. Archives are keyed by content hash and can be exported or deleted.",
     "detail": "docs/DETAIL.md"
   }
 }
