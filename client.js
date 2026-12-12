@@ -22,6 +22,13 @@ window.__ModuleLoader__.load({
       panel: '文献翻译',
       chooseFile: '选择文件',
       chooseModel: '选择模型',
+      translationModel: '翻译模型',
+      chatModel: '对话模型',
+      separateChat: '对话单独使用',
+      separateChatHint: '关闭时，临时对话使用翻译模型；打开后可为对话单独选择模型',
+      chatModelDisabledHint: '「对话单独使用」已关闭，对话使用翻译模型',
+      noChatModel: '未选择对话模型',
+      chatNeedChatModel: '已开启「对话单独使用」，请先在顶部选择对话模型',
       startTranslate: '开始翻译',
       syncScroll: '同步滚动',
       refreshModels: '刷新模型',
@@ -89,6 +96,13 @@ window.__ModuleLoader__.load({
       panel: 'Literature translation',
       chooseFile: 'Choose file',
       chooseModel: 'Choose model',
+      translationModel: 'Translation model',
+      chatModel: 'Chat model',
+      separateChat: 'Separate chat model',
+      separateChatHint: 'When off, the temporary chat uses the translation model; turn on to pick a separate model for chat',
+      chatModelDisabledHint: '“Separate chat model” is off; chat uses the translation model',
+      noChatModel: 'No chat model selected',
+      chatNeedChatModel: '“Separate chat model” is on — choose a chat model in the toolbar first',
       startTranslate: 'Translate',
       syncScroll: 'Sync scroll',
       refreshModels: 'Refresh models',
@@ -158,6 +172,24 @@ window.__ModuleLoader__.load({
       return s;
     }
 
+    // Toolbar chat-model preference (global, not per document). Stored in browser localStorage.
+    const CHAT_MODEL_PREF_KEY = 'dsh-literature-translation:chat-model-prefs';
+    function readChatModelPrefs() {
+      try {
+        const raw = window.localStorage.getItem(CHAT_MODEL_PREF_KEY);
+        const obj = raw ? JSON.parse(raw) : null;
+        return {
+          separateChat: obj?.separateChat === true,
+          chatSelection: typeof obj?.chatSelection === 'string' ? obj.chatSelection : '',
+        };
+      } catch {
+        return { separateChat: false, chatSelection: '' };
+      }
+    }
+    function writeChatModelPrefs(prefs) {
+      try { window.localStorage.setItem(CHAT_MODEL_PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ }
+    }
+
     function uid() {
       if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
       return `n-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -207,6 +239,8 @@ window.__ModuleLoader__.load({
 .lit-btn-primary:hover:not(:disabled){filter:brightness(1.05)}
 .lit-btn-danger{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
 .lit-select{min-width:180px;max-width:320px}
+.lit-model-label[data-disabled=true]{opacity:.45}
+.lit-chat-hint{font-size:12px;color:var(--dsw-alias-state-warn-primary)}
 .lit-file-name,.lit-status,.lit-hint{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .lit-status[data-tone=error]{color:var(--dsw-alias-state-error-primary)}
 .lit-status[data-tone=success]{color:var(--dsw-alias-state-success-primary)}
@@ -478,6 +512,10 @@ window.__ModuleLoader__.load({
       const [modelsStatus, setModelsStatus] = useState('idle');
       const [modelsError, setModelsError] = useState(null);
       const [selection, setSelection] = useState('');
+      const chatPrefsInitRef = useRef(null);
+      if (chatPrefsInitRef.current === null) chatPrefsInitRef.current = readChatModelPrefs();
+      const [separateChat, setSeparateChat] = useState(chatPrefsInitRef.current.separateChat);
+      const [chatSelection, setChatSelection] = useState(chatPrefsInitRef.current.chatSelection);
       const [syncScroll, setSyncScroll] = useState(false);
       const [busy, setBusy] = useState(false);
       const [chatBusy, setChatBusy] = useState(false);
@@ -497,6 +535,15 @@ window.__ModuleLoader__.load({
       const [jumpRequest, setJumpRequest] = useState(null);
 
       const selected = useMemo(() => models.find(m => m.key === selection) || null, [models, selection]);
+      const selectedChat = useMemo(() => models.find(m => m.key === chatSelection) || null, [models, chatSelection]);
+      // Model used by the document chat: translation model unless the separate switch is on.
+      const chatTarget = separateChat ? selectedChat : selected;
+      const chatModelMissing = separateChat && !selectedChat;
+      const chatSelectValue = selectedChat ? chatSelection : '';
+
+      useEffect(() => {
+        writeChatModelPrefs({ separateChat, chatSelection });
+      }, [separateChat, chatSelection]);
       const canTranslate = Boolean(pdfBase64 && selected && !busy);
 
       const loadModels = useCallback(async () => {
@@ -816,7 +863,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       const sendChat = useCallback(async () => {
-        if (!selected || !chatInput.trim() || chatBusy) return;
+        if (!chatTarget || !chatInput.trim() || chatBusy) return;
         const question = chatInput.trim();
         const citedNotes = citedIds.length
           ? notes.filter(n => citedIds.includes(n.id))
@@ -849,8 +896,8 @@ window.__ModuleLoader__.load({
             headers: { 'content-type': 'application/json' },
             signal: ac.signal,
             body: JSON.stringify({
-              provider: selected.provider,
-              model: selected.model,
+              provider: chatTarget.provider,
+              model: chatTarget.model,
               hash: docHash,
               question,
               history: history.filter(m => m.role === 'user' || m.role === 'assistant').slice(0, -1).map(m => ({
@@ -876,7 +923,7 @@ window.__ModuleLoader__.load({
         } finally {
           setChatBusy(false);
         }
-      }, [selected, chatInput, chatBusy, citedIds, notes, chat, pages, docHash]);
+      }, [chatTarget, chatInput, chatBusy, citedIds, notes, chat, pages, docHash]);
 
       const clearChat = useCallback(() => {
         setChat([]);
@@ -1051,7 +1098,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', { className: 'lit-group' },
-            h('label', { className: 'lit-file-name', htmlFor: 'lit-model-select' }, t('chooseModel')),
+            h('label', { className: 'lit-file-name', htmlFor: 'lit-model-select' }, t('translationModel')),
             h('select', {
               id: 'lit-model-select',
               className: 'lit-select',
@@ -1060,6 +1107,34 @@ window.__ModuleLoader__.load({
               onChange: (e) => setSelection(e.target.value),
             },
               h('option', { value: '' }, modelsStatus === 'loading' ? t('loadingModels') : (models.length ? t('noModel') : t('noModels'))),
+              ...models.map(m => h('option', { key: m.key, value: m.key }, m.label)),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'lit-toggle',
+              role: 'switch',
+              id: 'lit-separate-chat-switch',
+              'aria-checked': separateChat ? 'true' : 'false',
+              'aria-pressed': separateChat ? 'true' : 'false',
+              title: t('separateChatHint'),
+              disabled: busy,
+              onClick: () => setSeparateChat(v => !v),
+            }, t('separateChat')),
+            h('label', {
+              className: 'lit-file-name lit-model-label',
+              htmlFor: 'lit-chat-model-select',
+              'data-disabled': separateChat ? 'false' : 'true',
+            }, t('chatModel')),
+            h('select', {
+              id: 'lit-chat-model-select',
+              className: 'lit-select',
+              value: chatSelectValue,
+              disabled: !separateChat || busy || modelsStatus === 'loading',
+              title: separateChat ? undefined : t('chatModelDisabledHint'),
+              'aria-disabled': separateChat ? 'false' : 'true',
+              onChange: (e) => setChatSelection(e.target.value),
+            },
+              h('option', { value: '' }, modelsStatus === 'loading' ? t('loadingModels') : (models.length ? t('noChatModel') : t('noModels'))),
               ...models.map(m => h('option', { key: m.key, value: m.key }, m.label)),
             ),
             h('button', {
@@ -1221,18 +1296,20 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h('div', { className: 'lit-chat-compose' },
+                chatModelMissing && h('div', { className: 'lit-chat-hint', role: 'status' }, t('chatNeedChatModel')),
                 h('textarea', {
                   className: 'lit-textarea',
                   placeholder: t('chatPlaceholder'),
                   value: chatInput,
-                  disabled: chatBusy || !selected,
+                  disabled: chatBusy || (!separateChat && !selected),
                   onChange: (e) => setChatInput(e.target.value),
                 }),
                 h('div', { className: 'lit-group' },
                   h('button', {
                     type: 'button',
                     className: 'lit-btn lit-btn-primary',
-                    disabled: chatBusy || !selected || !chatInput.trim(),
+                    disabled: chatBusy || !chatTarget || !chatInput.trim(),
+                    title: chatModelMissing ? t('chatNeedChatModel') : undefined,
                     onClick: () => void sendChat(),
                   }, chatBusy ? t('chatting') : t('sendChat')),
                   h('button', {
