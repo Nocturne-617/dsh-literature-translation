@@ -35,6 +35,32 @@ dsh web
 
 也可在 Web UI：**插件 → 添加插件 → 选择本地目录**，指向本目录。
 
+## 安装到桌面端（desktop profile）
+
+官方桌面端使用独立的 `desktop` profile，和命令行的 `web` profile 分开。装进 `web` 的插件不会出现在桌面端。安装命令比 web 多一个 `desktop`。
+
+先启动一次桌面端，让它初始化 desktop profile，然后完全退出。再用桌面端自带的 `dsh` 命令安装。普通 npm 安装的 `dsh` 不能修改 desktop profile。
+
+使用 GitHub（需本机 git 有权访问私有仓库）：
+
+```bash
+dsh plugin --profile desktop add github:Nocturne-617/dsh-literature-translation
+```
+
+本地目录：
+
+```bash
+dsh plugin --profile desktop add /path/to/dsh-literature-translation
+```
+
+装好后重新打开桌面端。也可以在桌面端的「插件」页面安装。
+
+卸载：
+
+```bash
+dsh plugin --profile desktop remove @local/dsh-literature-translation
+```
+
 ## 使用
 
 1. 打开 `http://127.0.0.1:3080`
