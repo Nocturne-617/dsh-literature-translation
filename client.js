@@ -448,9 +448,12 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'lit-pane-body', ref: leftRef, onScroll },
         error
           ? h('div', { className: 'lit-empty' }, `${renderErrorLabel || 'PDF render failed'}: ${error}`)
-          : h('div', { className: 'lit-pdf-stack', ref: hostRef },
-              !ready && h('div', { className: 'lit-empty' }, renderingLabel || '…'),
-            ),
+          // The stack's contents are built imperatively by pdf.js below; React must not
+          // own children inside it (host.innerHTML = '' would detach them and crash React).
+          : [
+              !ready && h('div', { key: 'rendering', className: 'lit-empty' }, renderingLabel || '…'),
+              h('div', { key: 'stack', className: 'lit-pdf-stack', ref: hostRef }),
+            ],
       );
     }
 
@@ -500,7 +503,11 @@ window.__ModuleLoader__.load({
         setModelsStatus('loading');
         setModelsError(null);
         try {
-          const result = await remote.session.modelCatalog();
+          // dsh >= 0.2.3-alpha.3 moved the model catalog to the models Remote namespace
+          // (remote.models.catalog()); older dsh exposed remote.session.modelCatalog().
+          const result = remote.models && typeof remote.models.catalog === 'function'
+            ? await remote.models.catalog()
+            : await remote.session.modelCatalog();
           if (!result.ok) throw new Error(`${result.error?.code || 'error'}: ${result.error?.message || t('modelLoadError')}`);
           const catalog = result.value;
           const options = [];
@@ -1241,7 +1248,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'layout', 'remote', 'remote.session'],
+      inject: ['slots', 'locale', 'layout', 'remote', 'remote.session', 'remote.models'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'literature-translation: dictionaries');
         const bind = ctx.locale.bind(NS);

@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness Web 侧边栏增加「文献翻译」主面板：导入本地 PDF、选择已配置模型、翻译为简体中文；在**原文 PDF** 上划词标记与记笔记，并使用**仅属于当前文献**的临时对话。每篇文献按 PDF **内容哈希**自动归档，支持导出与删除。
 
-包版本：`1.1.0`  
+包版本：`1.1.1`  
 包名：`@local/dsh-literature-translation`
 
 ## 路径
@@ -11,6 +11,8 @@
 - GitHub：`https://github.com/Nocturne-617/dsh-literature-translation`（私有）
 
 ## 安装到 web profile
+
+依赖：插件目录下需要有 `node_modules/pdfjs-dist`（Host 用它抽取 PDF 文本并向前端提供 pdf.js）。若缺失，Host 侧会报 `Cannot find module 'pdfjs-dist/legacy/build/pdf.mjs'` 且插件不激活；在插件目录执行 `npm ci --omit=dev`（或 `npm install --omit=dev`）即可。
 
 本地目录（link 安装，改源码即生效）：
 
@@ -82,3 +84,9 @@ dsh plugin --profile web remove @local/dsh-literature-translation
 - 模型列表来自已有 Remote：`ctx.remote.session.modelCatalog()`
 
 更细的行为说明见 [`docs/DETAIL.md`](docs/DETAIL.md)。
+
+## 兼容性
+
+- `engines.dsh`：`>=0.2.0 <0.4.0`。1.1.1 在 dsh `0.3.0-alpha.1` 上验证；旧版接口保留为后备，但未在 `0.2.2-rc.5` 上重新测试（0.3.0-alpha.1 为 npm `alpha` 标签；`latest` 标签仍为 0.2.2-rc.5）。
+- 1.1.1 适配：dsh 0.2.3-alpha.3 起模型目录从 `remote.session.modelCatalog()` 移到 `remote.models.catalog()`，插件优先使用新接口、旧接口作后备。
+- 1.1.1 修复：PDF 渲染容器内原本有 React 管理的「渲染中」占位节点，pdf.js 清空容器后 React 卸载时报 `removeChild` 错误并使面板空白；现将占位节点移到容器之外。

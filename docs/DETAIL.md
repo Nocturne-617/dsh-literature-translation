@@ -32,3 +32,10 @@
 - 译文按页请求模型；空页会跳过。超大 PDF 可能耗时较长。
 - 划词依赖 pdf.js 文字层；纯扫描版 / 无文字层的 PDF 可能无法选中文本，仍可使用自由笔记与翻译（若 Host 抽不到字则对应页会跳过）。
 - 临时对话每次只附带你引用的笔记及相关页片段，而不是整本 PDF 全文，以便控制上下文长度。
+
+## 兼容性（1.1.1）
+
+- 模型列表：优先调用 `remote.models.catalog()`（dsh ≥ 0.2.3-alpha.3），若不存在则回退到 `remote.session.modelCatalog()`；客户端 inject 同时声明 `remote.session` 与 `remote.models`。
+- 原文 PDF 视图：pdf.js 以命令方式向 `.lit-pdf-stack` 写入页面；React 不再在该容器内渲染子节点，修复在 dsh 0.3.0-alpha.1（React 19 客户端）上导入 PDF 后出现的 `removeChild` 崩溃。
+- 在 dsh 0.3.0-alpha.1 上验证：侧栏入口与面板、PDF 导入与渲染、原文划词保存标记、文献库列表与打开档案（含标记恢复）、档案 upsert/读取/PDF/导出/删除接口。翻译与临时对话因未配置模型，只验证到请求到达模型调用并返回「无此 provider」错误。
+
