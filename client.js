@@ -221,6 +221,316 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function escapeHtml(text) {
+      return String(text || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+
+    const MATH_SYMBOLS = {
+      alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+      Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+      times: '×', cdot: '·', pm: '±', mp: '∓', leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', sim: '∼', propto: '∝', infty: '∞', partial: '∂', nabla: '∇', sum: '∑', prod: '∏', int: '∫', sqrt: '√',
+      rightarrow: '→', leftarrow: '←', Rightarrow: '⇒', Leftarrow: '⇐', to: '→', in: '∈', notin: '∉', subset: '⊂', cup: '∪', cap: '∩', forall: '∀', exists: '∃', degree: '°', circ: '∘', bullet: '•', ldots: '…', cdots: '⋯', dots: '…',
+      '%': '%', '&': '&', '_': '_', '#': '#', '{': '{', '}': '}',
+    };
+
+    function renderMath(tex, display) {
+      const src = String(tex || '').trim();
+      let i = 0;
+      const peek = () => src[i];
+      const readGroup = () => {
+        while (src[i] === ' ') i += 1;
+        if (src[i] === '{') {
+          i += 1;
+          const start = i;
+          let depth = 1;
+          while (i < src.length && depth > 0) {
+            if (src[i] === '{') depth += 1;
+            else if (src[i] === '}') depth -= 1;
+            if (depth > 0) i += 1;
+          }
+          const inner = src.slice(start, i);
+          if (src[i] === '}') i += 1;
+          return inner;
+        }
+        if (src[i] === '\\') {
+          const start = i;
+          i += 1;
+          while (i < src.length && /[A-Za-z]/.test(src[i])) i += 1;
+          if (i === start + 1 && i < src.length) i += 1;
+          return src.slice(start, i);
+        }
+        if (i < src.length) {
+          const ch = src[i];
+          i += 1;
+          return ch;
+        }
+        return '';
+      };
+      const render = (input) => {
+        const saved = src;
+        // local parse on substring by swapping? use recursive parser on current src only.
+        return parseRange(input);
+      };
+      function parseRange(input) {
+        let j = 0;
+        const out = [];
+        const group = () => {
+          while (input[j] === ' ') j += 1;
+          if (input[j] === '{') {
+            j += 1;
+            let depth = 1;
+            const start = j;
+            while (j < input.length && depth > 0) {
+              if (input[j] === '{') depth += 1;
+              else if (input[j] === '}') depth -= 1;
+              if (depth > 0) j += 1;
+            }
+            const inner = input.slice(start, j);
+            if (input[j] === '}') j += 1;
+            return inner;
+          }
+          if (input[j] === '\\') {
+            const start = j;
+            j += 1;
+            while (j < input.length && /[A-Za-z]/.test(input[j])) j += 1;
+            if (j === start + 1 && j < input.length) j += 1;
+            return input.slice(start, j);
+          }
+          if (j < input.length) return input[j++];
+          return '';
+        };
+        while (j < input.length) {
+          const ch = input[j];
+          if (ch === '\\') {
+            j += 1;
+            let name = '';
+            if (/[A-Za-z]/.test(input[j] || '')) {
+              while (j < input.length && /[A-Za-z]/.test(input[j])) name += input[j++];
+            } else {
+              name = input[j] || '';
+              j += 1;
+            }
+            if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+              const num = group();
+              const den = group();
+              out.push('<span class="lit-frac"><span class="lit-frac-num">' + parseRange(num) + '</span><span class="lit-frac-den">' + parseRange(den) + '</span></span>');
+              continue;
+            }
+            if (name === 'sqrt') {
+              const inner = group();
+              out.push('<span class="lit-sqrt">√<span class="lit-sqrt-body">' + parseRange(inner) + '</span></span>');
+              continue;
+            }
+            if (name === 'text' || name === 'mathrm' || name === 'mathbf' || name === 'mathit' || name === 'operatorname') {
+              const inner = group();
+              const cls = name === 'mathbf' ? 'lit-math-bf' : 'lit-math-rm';
+              out.push('<span class="' + cls + '">' + escapeHtml(inner) + '</span>');
+              continue;
+            }
+            if (name === 'tag') {
+              const inner = group();
+              out.push('<span class="lit-math-tag">(' + escapeHtml(inner) + ')</span>');
+              continue;
+            }
+            if (name === 'left' || name === 'right') continue;
+            if (name === ',' || name === ';' || name === '!' || name === ' ') {
+              out.push(' ');
+              continue;
+            }
+            if (Object.prototype.hasOwnProperty.call(MATH_SYMBOLS, name)) {
+              out.push(escapeHtml(MATH_SYMBOLS[name]));
+              continue;
+            }
+            out.push(escapeHtml(name));
+            continue;
+          }
+          if (ch === '^' || ch === '_') {
+            j += 1;
+            const inner = group();
+            const tag = ch === '^' ? 'sup' : 'sub';
+            out.push('<' + tag + '>' + parseRange(inner) + '</' + tag + '>');
+            continue;
+          }
+          if (ch === '{' || ch === '}') { j += 1; continue; }
+          if (ch === '~') { out.push(' '); j += 1; continue; }
+          out.push(escapeHtml(ch));
+          j += 1;
+        }
+        return out.join('');
+      }
+      const body = parseRange(src);
+      const cls = display ? 'lit-math lit-math-display' : 'lit-math lit-math-inline';
+      return '<span class="' + cls + '">' + body + '</span>';
+    }
+
+    function protectMath(text) {
+      const slots = [];
+      let s = String(text || '');
+      const keep = (tex, display) => {
+        slots.push(renderMath(tex, display));
+        return '\u0000M' + (slots.length - 1) + '\u0000';
+      };
+      s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => keep(tex, true));
+      s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => keep(tex, true));
+      s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => keep(tex, false));
+      s = s.replace(/(^|[^\\$])\$([^$\n]+?)\$/g, (_, pre, tex) => pre + keep(tex, false));
+      return { text: s, slots };
+    }
+
+    function restoreMath(html, slots) {
+      return String(html || '').replace(/\u0000M(\d+)\u0000/g, (_, n) => slots[Number(n)] || '');
+    }
+
+    function inlineMarkdown(text) {
+      const protectedMath = protectMath(text);
+      let s = escapeHtml(protectedMath.text);
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+      s = s.replace(/(^|[^_])_([^_]+)_(?!_)/g, '$1<em>$2</em>');
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer noopener">$1</a>');
+      return restoreMath(s, protectedMath.slots);
+    }
+
+    function markdownToHtml(src) {
+      const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+      const html = [];
+      let i = 0;
+      let para = [];
+      const flushPara = () => {
+        if (!para.length) return;
+        html.push('<p>' + inlineMarkdown(para.join(' ')) + '</p>');
+        para = [];
+      };
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed) {
+          flushPara();
+          i += 1;
+          continue;
+        }
+        if (/^```/.test(trimmed)) {
+          flushPara();
+          const fence = [];
+          i += 1;
+          while (i < lines.length && !/^```/.test(lines[i].trim())) {
+            fence.push(escapeHtml(lines[i]));
+            i += 1;
+          }
+          if (i < lines.length) i += 1;
+          html.push('<pre><code>' + fence.join('\n') + '</code></pre>');
+          continue;
+        }
+        if (/^\$\$/.test(trimmed) || /^\\\[/.test(trimmed)) {
+          flushPara();
+          const closer = trimmed.startsWith('$$') ? '$$' : '\\]';
+          let buf = trimmed;
+          if (!(trimmed.length > 2 && trimmed.endsWith(closer) && trimmed !== closer)) {
+            i += 1;
+            while (i < lines.length) {
+              buf += '\n' + lines[i];
+              if (lines[i].trim().endsWith(closer)) { i += 1; break; }
+              i += 1;
+            }
+          } else {
+            i += 1;
+          }
+          const tex = buf.replace(/^\$\$|^\\\[/, '').replace(/\$\$$|\\\]$/, '');
+          html.push(renderMath(tex, true));
+          continue;
+        }
+        const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        if (heading) {
+          flushPara();
+          const level = heading[1].length;
+          html.push('<h' + level + '>' + inlineMarkdown(heading[2]) + '</h' + level + '>');
+          i += 1;
+          continue;
+        }
+        if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+          flushPara();
+          html.push('<hr />');
+          i += 1;
+          continue;
+        }
+        if (/^>\s?/.test(trimmed)) {
+          flushPara();
+          const quote = [];
+          while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+            quote.push(lines[i].trim().replace(/^>\s?/, ''));
+            i += 1;
+          }
+          html.push('<blockquote><p>' + inlineMarkdown(quote.join(' ')) + '</p></blockquote>');
+          continue;
+        }
+        if (/^\|/.test(trimmed) && trimmed.includes('|')) {
+          flushPara();
+          const rows = [];
+          while (i < lines.length && /^\|/.test(lines[i].trim()) && lines[i].trim().includes('|')) {
+            rows.push(lines[i].trim());
+            i += 1;
+          }
+          if (rows.length) {
+            const parseRow = (row) => row.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+            const head = parseRow(rows[0]);
+            let bodyRows = rows.slice(1);
+            if (bodyRows[0] && bodyRows[0].split('|').filter(Boolean).every((c) => /^:?-{3,}:?$/.test(c.trim()))) {
+              bodyRows = bodyRows.slice(1);
+            }
+            let table = '<table><thead><tr>' + head.map((c) => '<th>' + inlineMarkdown(c) + '</th>').join('') + '</tr></thead>';
+            if (bodyRows.length) {
+              table += '<tbody>' + bodyRows.map((r) => '<tr>' + parseRow(r).map((c) => '<td>' + inlineMarkdown(c) + '</td>').join('') + '</tr>').join('') + '</tbody>';
+            }
+            table += '</table>';
+            html.push(table);
+          }
+          continue;
+        }
+        if (/^([-*+])\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed)) {
+          flushPara();
+          const ordered = /^\d+[.)]\s+/.test(trimmed);
+          const items = [];
+          while (i < lines.length) {
+            const t = lines[i].trim();
+            if (!t) break;
+            if (ordered) {
+              if (!/^\d+[.)]\s+/.test(t)) break;
+              items.push(t.replace(/^\d+[.)]\s+/, ''));
+            } else {
+              if (!/^([-*+])\s+/.test(t)) break;
+              items.push(t.replace(/^([-*+])\s+/, ''));
+            }
+            i += 1;
+          }
+          const tag = ordered ? 'ol' : 'ul';
+          html.push('<' + tag + '>' + items.map((it) => '<li>' + inlineMarkdown(it) + '</li>').join('') + '</' + tag + '>');
+          continue;
+        }
+        para.push(trimmed);
+        i += 1;
+      }
+      flushPara();
+      return html.join('');
+    }
+
+    function MarkdownBlock({ text, fallback }) {
+      const src = String(text || '');
+      if (!src) return h('div', { className: 'lit-md lit-md-fallback' }, fallback || '');
+      const html = markdownToHtml(src);
+      return h('div', {
+        className: 'lit-md',
+        dangerouslySetInnerHTML: { __html: html },
+      });
+    }
+
     function useStyles() {
       useEffect(() => {
         const id = 'lit-trans-styles';
@@ -256,7 +566,37 @@ window.__ModuleLoader__.load({
 .lit-pages{padding:12px 16px 32px;display:flex;flex-direction:column;gap:16px}
 .lit-page{border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1);overflow:hidden}
 .lit-page-h{padding:6px 10px;font-size:11px;color:var(--dsw-alias-label-caption);background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l4)}
-.lit-page-b{padding:12px 14px;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.7}
+.lit-page-b{padding:12px 14px;word-break:break-word;font-size:14px;line-height:1.7}
+.lit-md>:first-child{margin-top:0}
+.lit-md>:last-child{margin-bottom:0}
+.lit-md h1,.lit-md h2,.lit-md h3,.lit-md h4{margin:0.85em 0 0.4em;line-height:1.35;font-weight:700;color:var(--dsw-alias-label-primary)}
+.lit-md h1{font-size:1.35em}
+.lit-md h2{font-size:1.2em}
+.lit-md h3{font-size:1.08em}
+.lit-md h4{font-size:1em}
+.lit-md p{margin:0 0 0.75em}
+.lit-md ul,.lit-md ol{margin:0 0 0.75em;padding-left:1.4em}
+.lit-md li{margin:0.2em 0}
+.lit-md blockquote{margin:0 0 0.75em;padding:0.25em 0 0.25em 0.85em;border-left:3px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary)}
+.lit-md hr{border:none;border-top:1px solid var(--dsw-alias-border-l3);margin:1em 0}
+.lit-math{font-family:"Times New Roman",Times,serif}
+.lit-math-display{display:block;text-align:center;margin:0.8em 0;overflow-x:auto}
+.lit-math-inline{display:inline}
+.lit-frac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;margin:0 0.15em}
+.lit-frac-num{border-bottom:1px solid currentColor;padding:0 0.25em;line-height:1.15}
+.lit-frac-den{padding:0 0.25em;line-height:1.15}
+.lit-math-rm{font-family:"Times New Roman",Times,serif;font-style:normal}
+.lit-math-bf{font-weight:700}
+.lit-math-tag{margin-left:1.2em}
+.lit-sqrt-body{border-top:1px solid currentColor;padding:0 0.1em}
+.lit-md code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.92em;padding:0.1em 0.35em;border-radius:4px;background:var(--dsw-alias-bg-layer-2)}
+.lit-md pre{margin:0 0 0.75em;padding:10px 12px;overflow:auto;border-radius:8px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l4)}
+.lit-md pre code{padding:0;background:transparent}
+.lit-md table{border-collapse:collapse;width:100%;margin:0 0 0.75em;font-size:13px}
+.lit-md th,.lit-md td{border:1px solid var(--dsw-alias-border-l3);padding:6px 8px;vertical-align:top}
+.lit-md th{background:var(--dsw-alias-bg-layer-2);font-weight:600}
+.lit-md a{color:var(--dsw-alias-state-business-primary)}
+.lit-md-fallback{white-space:pre-wrap}
 .lit-hidden-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .lit-side{width:340px;min-width:280px;max-width:420px;border-left:1px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;min-height:0;background:var(--dsw-alias-bg-layer-1)}
 .lit-side[data-collapsed=true]{display:none}
@@ -281,8 +621,11 @@ window.__ModuleLoader__.load({
 .lit-pdf-stack{padding:12px;display:flex;flex-direction:column;gap:12px;align-items:center}
 .lit-pdf-page{position:relative;box-shadow:0 1px 4px rgba(0,0,0,.12);background:#fff}
 .lit-pdf-page canvas{display:block;width:100%;height:auto}
-.lit-text-layer{position:absolute;inset:0;overflow:hidden;line-height:1;opacity:1;pointer-events:auto}
-.lit-text-layer span{position:absolute;white-space:pre;color:transparent;transform-origin:0% 0%;cursor:text}
+.lit-text-layer{position:absolute;inset:0;overflow:clip;line-height:1;opacity:1;pointer-events:auto}
+.lit-text-layer span,.lit-text-layer br{position:absolute;white-space:pre;color:transparent;transform-origin:0% 0%;cursor:text}
+.lit-text-layer > span,.lit-text-layer .markedContent span:not(.markedContent){z-index:1}
+.lit-text-layer .lit-end-of-content{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none}
+.lit-text-layer.selecting .lit-end-of-content{top:0}
 .lit-text-layer ::selection{background:rgba(0,100,255,.28)}
 .lit-hl{position:absolute;background:rgba(255,214,10,.42);pointer-events:none;mix-blend-mode:multiply}
 .lit-hl[data-flash=true]{outline:2px solid var(--dsw-alias-state-business-primary)}
@@ -318,6 +661,213 @@ window.__ModuleLoader__.load({
         return mod;
       })();
       return pdfjsLoader;
+    }
+
+
+
+    function mulPdfMatrix(a, b) {
+      return [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+      ];
+    }
+
+    function compactMarkText(text) {
+      return String(text || '').replace(/\s+/g, '').replace(/µ/g, 'μ');
+    }
+
+    function collectPositionedTextRuns(pdfjs, opList) {
+      const OPS = pdfjs.OPS;
+      const runs = [];
+      let ctm = [1, 0, 0, 1, 0, 0];
+      const stack = [];
+      let tm = [1, 0, 0, 1, 0, 0];
+      let fontName = '';
+      let fontSize = 1;
+      for (let i = 0; i < opList.fnArray.length; i += 1) {
+        const fn = opList.fnArray[i];
+        const args = opList.argsArray[i];
+        if (fn === OPS.save) stack.push(ctm.slice());
+        else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+        else if (fn === OPS.transform) ctm = mulPdfMatrix(ctm, args);
+        else if (fn === OPS.beginText) tm = [1, 0, 0, 1, 0, 0];
+        else if (fn === OPS.setFont) {
+          fontName = args[0];
+          fontSize = args[1];
+        } else if (fn === OPS.setTextMatrix) tm = args.slice();
+        else if (fn === OPS.moveText) tm = mulPdfMatrix(tm, [1, 0, 0, 1, args[0], args[1]]);
+        else if (fn === OPS.showText || fn === OPS.showSpacedText) {
+          const glyphs = args[0] || [];
+          let text = '';
+          let width = 0;
+          let widthNoTrail = 0;
+          const pieces = [];
+          for (const glyph of glyphs) {
+            if (typeof glyph === 'number') continue;
+            const unicode = glyph.unicode || '';
+            text += unicode;
+            pieces.push(unicode);
+          }
+          const trm = mulPdfMatrix(ctm, mulPdfMatrix(tm, [fontSize, 0, 0, fontSize, 0, 0]));
+          const size = Math.hypot(trm[0], trm[1]) || Math.hypot(trm[2], trm[3]);
+          for (const glyph of glyphs) {
+            if (typeof glyph === 'number') continue;
+            width += ((glyph.width || 0) / 1000) * size;
+          }
+          const trimmed = text.replace(/\s+$/g, '');
+          let seen = 0;
+          widthNoTrail = 0;
+          for (const glyph of glyphs) {
+            if (typeof glyph === 'number') continue;
+            const unicode = glyph.unicode || '';
+            if (seen >= trimmed.length) break;
+            widthNoTrail += ((glyph.width || 0) / 1000) * size;
+            seen += unicode.length;
+          }
+          if (text) runs.push({
+            text,
+            x: trm[4],
+            y: trm[5],
+            size,
+            width,
+            widthNoTrail,
+            fontName,
+          });
+        }
+      }
+      return runs;
+    }
+
+    function measureSpanTextWidth(span, length) {
+      const node = span.firstChild;
+      if (!node || node.nodeType !== 3 || length <= 0) return 0;
+      const range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, Math.min(length, node.textContent.length));
+      return range.getBoundingClientRect().width;
+    }
+
+    function alignTextLayerRuns(layer, spans, items, runs, pageWidth, pageHeight, scale) {
+      let runIndex = 0;
+      const jobs = [];
+      for (let i = 0; i < spans.length; i += 1) {
+        const span = spans[i];
+        const item = items[i];
+        const target = compactMarkText(span.textContent);
+        if (!target) continue;
+        const group = [];
+        let got = '';
+        while (runIndex < runs.length && got.length < target.length) {
+          const run = runs[runIndex];
+          runIndex += 1;
+          group.push(run);
+          got += compactMarkText(run.text);
+        }
+        if (got !== target || group.length === 0) return false;
+        jobs.push({ span, item, group });
+      }
+      for (const job of jobs) {
+        const { span, item, group } = job;
+        if (group.length === 1 && compactMarkText(group[0].text) === compactMarkText(span.textContent) && group[0].text.replace(/\s+/g, ' ') === span.textContent.replace(/\s+/g, ' ')) {
+          // Still restyle a single run: the substitute font can be wider than the painted glyphs.
+        }
+        const parent = span.parentElement;
+        const baseTop = parseFloat(span.style.top) || 0;
+        const itemY = item.transform[5];
+        const itemSize = item.height || Math.hypot(item.transform[2], item.transform[3]);
+        for (const run of group) {
+          const piece = document.createElement('span');
+          piece.textContent = run.text;
+          piece.dir = span.dir || 'ltr';
+          piece.style.left = `${(100 * run.x / pageWidth).toFixed(2)}%`;
+          const top = baseTop + (100 * (itemY - run.y) / pageHeight);
+          piece.style.top = `${top.toFixed(2)}%`;
+          if (itemSize && Math.abs(run.size - itemSize) > 0.05) {
+            piece.style.fontSize = `calc(var(--scale-factor) * ${run.size.toFixed(2)}px)`;
+          } else {
+            piece.style.fontSize = span.style.fontSize;
+          }
+          const fontLoaded = run.fontName && [...document.fonts].some((font) => font.family === run.fontName && font.status === 'loaded');
+          piece.style.fontFamily = fontLoaded ? `"${run.fontName}"` : span.style.fontFamily;
+          parent.insertBefore(piece, span);
+          const visibleLen = run.text.replace(/\s+$/g, '').length;
+          const domWidth = measureSpanTextWidth(piece, visibleLen);
+          const targetWidth = run.widthNoTrail > 0 ? run.widthNoTrail : run.width;
+          if (domWidth > 0 && targetWidth > 0) {
+            piece.style.transform = `scaleX(${(targetWidth * scale) / domWidth})`;
+          }
+        }
+        span.remove();
+      }
+      return true;
+    }
+
+    const textLayerEnds = new Map();
+    let textLayerSelectionBound = false;
+    function bindTextLayerSelection(layer, end) {
+      textLayerEnds.set(layer, end);
+      layer.addEventListener('mousedown', () => { layer.classList.add('selecting'); });
+      if (textLayerSelectionBound) return;
+      textLayerSelectionBound = true;
+      const reset = (endDiv, textLayer) => {
+        if (!textLayer.isConnected) {
+          textLayerEnds.delete(textLayer);
+          return;
+        }
+        textLayer.append(endDiv);
+        endDiv.style.width = '';
+        endDiv.style.height = '';
+        textLayer.classList.remove('selecting');
+      };
+      let pointerDown = false;
+      let prevRange = null;
+      document.addEventListener('pointerdown', () => { pointerDown = true; });
+      document.addEventListener('pointerup', () => {
+        pointerDown = false;
+        textLayerEnds.forEach(reset);
+      });
+      window.addEventListener('blur', () => {
+        pointerDown = false;
+        textLayerEnds.forEach(reset);
+      });
+      document.addEventListener('selectionchange', () => {
+        const selection = document.getSelection();
+        if (!selection || selection.rangeCount === 0) {
+          textLayerEnds.forEach(reset);
+          prevRange = null;
+          return;
+        }
+        const active = new Set();
+        for (let i = 0; i < selection.rangeCount; i += 1) {
+          const range = selection.getRangeAt(i);
+          for (const layerDiv of textLayerEnds.keys()) {
+            if (layerDiv.isConnected && range.intersectsNode(layerDiv)) active.add(layerDiv);
+          }
+        }
+        for (const [layerDiv, endDiv] of textLayerEnds) {
+          if (active.has(layerDiv)) layerDiv.classList.add('selecting');
+          else reset(endDiv, layerDiv);
+        }
+        const range = selection.getRangeAt(0);
+        const modifyStart = prevRange && (
+          range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0
+          || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0
+        );
+        let anchor = modifyStart ? range.startContainer : range.endContainer;
+        if (anchor.nodeType === 3) anchor = anchor.parentNode;
+        const parentTextLayer = anchor.parentElement?.closest?.('.lit-text-layer');
+        const endDiv = parentTextLayer && textLayerEnds.get(parentTextLayer);
+        if (endDiv && anchor.parentElement) {
+          endDiv.style.width = parentTextLayer.style.width;
+          endDiv.style.height = parentTextLayer.style.height;
+          anchor.parentElement.insertBefore(endDiv, modifyStart ? anchor : anchor.nextSibling);
+        }
+        prevRange = range.cloneRange();
+      });
     }
 
     function PdfViewer({ data, notes, onSelection, leftRef, pageElsLeft, jumpRequest, onScroll, renderErrorLabel, renderingLabel }) {
@@ -373,6 +923,11 @@ window.__ModuleLoader__.load({
 
               const textLayerDiv = document.createElement('div');
               textLayerDiv.className = 'lit-text-layer';
+              // pdf.js sizes text-layer glyphs with calc(var(--scale-factor) * …).
+              // Without this variable the font-size declaration is invalid, spans
+              // fall back to the inherited 16px, and selection boxes no longer
+              // match the painted glyphs or stay inside one line.
+              textLayerDiv.style.setProperty('--scale-factor', String(viewport.scale));
               textLayerDiv.style.width = `${viewport.width}px`;
               textLayerDiv.style.height = `${viewport.height}px`;
               const textContent = await page.getTextContent();
@@ -382,6 +937,10 @@ window.__ModuleLoader__.load({
                 viewport,
               });
               await textLayer.render();
+              const endOfContent = document.createElement('div');
+              endOfContent.className = 'lit-end-of-content';
+              textLayerDiv.appendChild(endOfContent);
+              bindTextLayerSelection(textLayerDiv, endOfContent);
 
               const hlLayer = document.createElement('div');
               hlLayer.className = 'lit-hl-layer';
@@ -393,6 +952,28 @@ window.__ModuleLoader__.load({
               pageEl.appendChild(textLayerDiv);
               host.appendChild(pageEl);
               pageMap.current.set(i, pageEl);
+              try {
+                const opList = await page.getOperatorList();
+                const runs = collectPositionedTextRuns(pdfjs, opList);
+                const spans = [...textLayerDiv.querySelectorAll('span')].filter((span) => (
+                  !span.classList.contains('markedContent')
+                  && !span.classList.contains('lit-end-of-content')
+                  && span.firstChild
+                  && span.firstChild.nodeType === 3
+                ));
+                const items = textContent.items.filter((item) => item.str !== undefined && item.str !== '');
+                if (spans.length === items.length) {
+                  alignTextLayerRuns(
+                    textLayerDiv,
+                    spans,
+                    items,
+                    runs,
+                    viewport.width / viewport.scale,
+                    viewport.height / viewport.scale,
+                    viewport.scale,
+                  );
+                }
+              } catch { /* keep the pdf.js text layer if run alignment fails */ }
             }
             if (!cancelled) setReady(true);
           } catch (err) {
@@ -1049,7 +1630,11 @@ window.__ModuleLoader__.load({
               'data-page': page.index,
             },
               h('div', { className: 'lit-page-h' }, t('pageLabel', { n: page.index })),
-              h('div', { className: 'lit-page-b' }, page.skipped ? t('skipped') : (page.translation || '')),
+              h('div', { className: 'lit-page-b' },
+                page.skipped
+                  ? t('skipped')
+                  : h(MarkdownBlock, { text: page.translation || '', fallback: '' }),
+              ),
             )),
           )
         : h('div', { className: 'lit-empty' }, busy ? t('translating') : t('emptyRight'));

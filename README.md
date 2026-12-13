@@ -2,7 +2,7 @@
 
 在 DeepSeek Harness Web 侧边栏增加「文献翻译」主面板：导入本地 PDF、选择已配置模型、翻译为简体中文；在**原文 PDF** 上划词标记与记笔记，并使用**仅属于当前文献**的临时对话。每篇文献按 PDF **内容哈希**自动归档，支持导出与删除。
 
-包版本：`1.2.0`  
+包版本：`1.3.0`  
 包名：`@local/dsh-literature-translation`
 
 ## 路径
@@ -106,11 +106,12 @@ dsh plugin --profile web remove @local/dsh-literature-translation
   - `POST /api/literature-translation/translate`：pdfjs 抽文本 + `ctx.llm.prepareCall` 翻译，并写入档案
   - `POST /api/literature-translation/chat`：文献范围问答（同样走 `prepareCall`）
   - 档案 list/get/pdf/upsert/delete/export；以及为 Client 提供的 pdf.js 资源路由
-- **Client**：`client.js` 注册 `sidebar.panellist` 与 `main` 面板；左侧用 pdf.js 文字层渲染原文以便划词高亮；右侧译文；可折叠「笔记与对话」
+- **Client**：`client.js` 注册 `sidebar.panellist` 与 `main` 面板；左侧用 pdf.js 文字层渲染原文以便划词高亮；右侧译文按 Markdown 渲染；可折叠「笔记与对话」
 - 模型列表来自已有 Remote：优先 `ctx.remote.models.catalog()`（dsh ≥ 0.2.3-alpha.3），旧版回退到 `ctx.remote.session.modelCatalog()`。翻译与对话共用同一份列表
 
 ## 变更记录
 
+- 1.3.0：右侧译文改为按 Markdown 渲染（标题、段落、列表、图注/表注等）；翻译提示词固定为稳定的 Markdown 输出约定，并对真实期刊 PDF 的抽取文本做轻度清理（断词连接、多余空白、明显竖排装饰噪声）。
 - 1.2.0：顶部工具栏的模型选择拆分为「翻译模型」「对话单独使用」开关和「对话模型」。开关默认关闭，关闭时对话模型下拉不可选，临时对话使用翻译模型；打开后临时对话使用所选对话模型。开关与对话模型选择保存在浏览器 localStorage（键 `dsh-literature-translation:chat-model-prefs`），不写入文献档案。
 
 更细的行为说明见 [`docs/DETAIL.md`](docs/DETAIL.md)。

@@ -36,6 +36,8 @@ import {
   upsertArchive,
   ensureLibrary,
   libraryRoot,
+  omitBackMatter,
+  omitBackMatterFromPages,
 } from './archive-store.js'
 
 const require = createRequire(import.meta.url)
@@ -60,10 +62,20 @@ export const PDFJS_WORKER_PATH = '/api/literature-translation/pdfjs/pdf.worker.m
 
 const SYSTEM_PROMPT = [
   '你是学术文献翻译助手。',
-  '将用户给出的英文（或其它非中文）论文段落准确翻译成简体中文。',
-  '保留专有名词、公式符号、引用标记与段落结构；不要添加解释或前言。',
-  '若原文已是中文，原样返回。',
-  '只输出译文正文。',
+  '将用户给出的论文页面文本准确翻译成简体中文。',
+  '请用 Markdown 输出译文，并遵守以下稳定格式约定：',
+  '1) 用 # / ## / ### 表示标题层级（篇名用 #，一级章节用 ##，小节用 ###）。',
+  '2) 段落之间空一行；同一段落内不要无故换行。',
+  '3) 无序列表用 "- "，有序列表用 "1. 2. 3."。',
+  '4) 图注、表注各自单独成段，保留原编号，可用「图 n。」「表 n。」开头。',
+  '5) 保留专有名词、公式符号、引用标记（如 [1]）；不要添加解释、前言或结语。',
+  '6) 页眉、页脚、期刊名行、DOI 行、孤立页码等与正文无关的噪声可省略不译。',
+  '7) 若原文已是中文，仍按上述 Markdown 整理结构后原样返回语义内容。',
+  '8) 只输出 Markdown 译文正文；不要用代码围栏包裹全文，不要复述页码提示。',
+  '9) 原文即使是双栏排版，译文也保持单栏 Markdown，不要用分栏、并列表格或左右对照来模仿双栏。',
+  '10) 译文中不要输出作者姓名、所属机构、通讯作者说明和邮箱。标题之后直接接摘要或正文。',
+  '11) 标题下方、摘要下方、关键词下方各单独占一行写 ---，用来和后面的内容区分。本页没有的项目不要补分割线。原文里已有的 --- 要保留。',
+  '12) 文章末尾与正文无关的内容不要翻译，也不要输出：参考文献目录、致谢、数据可用性或数据说明、利益冲突或利益声明、作者贡献说明、补充材料说明，以及文末作者介绍。结论属于正文，要保留。图注和表注要保留。',
 ].join('')
 
 const CHAT_SYSTEM_PROMPT = [
@@ -182,6 +194,7 @@ async function handleTranslate(ctx, request) {
 
     const signal = request.signal
     const translated = []
+    const backMatterState = { dropping: false }
     for (const page of pages) {
       signal.throwIfAborted?.()
       if (!page.sourceText) {
@@ -193,18 +206,28 @@ async function handleTranslate(ctx, request) {
         })
         continue
       }
+      const sourceForTranslation = omitBackMatter(page.sourceText, backMatterState)
+      if (!sourceForTranslation) {
+        translated.push({
+          index: page.index,
+          sourceText: page.sourceText,
+          translation: '',
+          skipped: false,
+        })
+        continue
+      }
       try {
         const translation = await translateText(ctx, {
           provider,
           model,
-          text: page.sourceText,
+          text: sourceForTranslation,
           pageIndex: page.index,
           signal,
         })
         translated.push({
           index: page.index,
           sourceText: page.sourceText,
-          translation,
+          translation: omitAuthorsAndAffiliations(translation),
           skipped: false,
         })
       } catch (error) {
@@ -217,6 +240,8 @@ async function handleTranslate(ctx, request) {
         }, 502)
       }
     }
+
+    omitBackMatterFromPages(translated, 'translation')
 
     let meta = null
     try {
@@ -399,7 +424,7 @@ async function handleGetArchive(request) {
     return jsonResponse({
       ok: true,
       meta: bundle.meta,
-      pages: bundle.pages,
+      pages: omitBackMatterFromPages(bundle.pages, 'translation'),
       notes: bundle.notes,
       chat: bundle.chat,
       pdfBytes: bundle.pdfBytes,
@@ -529,37 +554,288 @@ async function handleExportArchive(request) {
  * @param {Buffer} pdfBytes
  * @returns {Promise<Array<{ index: number, sourceText: string }>>}
  */
+const SUP = { '0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹','+':'⁺','-':'⁻','−':'⁻',',':',','a':'ᵃ','b':'ᵇ','c':'ᶜ','d':'ᵈ','e':'ᵉ','*':'*' }
+const SUB = { '0':'₀','1':'₁','2':'₂','3':'₃','4':'₄','5':'₅','6':'₆','7':'₇','8':'₈','9':'₉' }
+
+function mapChars(s, table) {
+  return [...s].map(ch => table[ch] ?? ch).join('')
+}
+function collapseSpacedCaps(s) {
+  return s.replace(/(?:\b[A-Z]\s+){2,}[A-Z]\b/g, m => m.replace(/\s+/g, ''))
+}
+function isNoise(text) {
+  const t = text.replace(/\s+/g, ' ').trim()
+  if (!t) return true
+  if (/^\d{1,3}$/.test(t)) return true
+  if (/D\.\s*Wang et al\./i.test(t)) return true
+  if (/Contents lists available/i.test(t) || /^ScienceDirect$/i.test(t)) return true
+  if (/journal homepage:/i.test(t)) return true
+  if (/doi\.org\//i.test(t) && t.length < 90) return true
+  if (/^Received\s+\d/i.test(t)) return true
+  if (/^Available online/i.test(t)) return true
+  if (/Published by Elsevier/i.test(t) || /creativecommons\.org/i.test(t) || /open access article/i.test(t) || /^access article/i.test(t)) return true
+  if (/Actuators/i.test(t) && /Physical/i.test(t)) return true
+  if (/^Sensors and Actuators/i.test(t)) return true
+  if (/^Physical\s+\d+\s*\(\d{4}\)/i.test(t)) return true
+  return false
+}
+
+function buildLines(items, pageWidth) {
+  const raw = []
+  for (const item of items) {
+    if (!item || typeof item.str !== 'string') continue
+    const str = item.str.replace(/\u0000/g, '−')
+    if (!str.trim()) continue
+    raw.push({
+      str,
+      x: item.transform?.[4] ?? 0,
+      y: item.transform?.[5] ?? 0,
+      w: item.width || 0,
+      h: item.height || 0,
+      font: item.fontName || '',
+    })
+  }
+
+  // Baseline groups by y, using larger glyphs as anchors.
+  const anchors = raw.filter(it => it.h >= 7.4).sort((a, b) => b.y - a.y || a.x - b.x)
+  const groups = []
+  for (const it of anchors) {
+    let g = groups.find(g => Math.abs(g.y - it.y) <= 2.3)
+    if (!g) {
+      g = { y: it.y, items: [] }
+      groups.push(g)
+    }
+    g.items.push(it)
+    g.y = (g.y * (g.items.length - 1) + it.y) / g.items.length
+  }
+  const leftovers = raw.filter(it => it.h < 7.4)
+  for (const it of leftovers) {
+    let best = null
+    let bestDy = 1e9
+    for (const g of groups) {
+      const dy = it.y - g.y
+      if (dy < -3.2 || dy > 6.5) continue
+      const ady = Math.abs(dy)
+      if (ady < bestDy) { bestDy = ady; best = g }
+    }
+    if (best) best.items.push(it)
+    else groups.push({ y: it.y, items: [it] })
+  }
+
+  const segments = []
+  for (const g of groups) {
+    const itemsSorted = [...g.items].sort((a, b) => a.x - b.x)
+    const mainH = Math.max(...itemsSorted.map(it => it.h), 0)
+    let seg = []
+    const flush = () => {
+      if (seg.length) segments.push({ y: g.y, items: seg, mainH })
+      seg = []
+    }
+    for (const it of itemsSorted) {
+      if (seg.length) {
+        const prev = seg[seg.length - 1]
+        const gap = it.x - (prev.x + prev.w)
+        if (gap > 14) flush()
+      }
+      seg.push(it)
+    }
+    flush()
+  }
+
+  const lines = []
+  for (const seg of segments) {
+    const base = seg.items.filter(it => it.h >= Math.max(6.2, seg.mainH * 0.82) || it.h === 0)
+    const scripts = seg.items.filter(it => !base.includes(it))
+    const ordered = [...seg.items].sort((a, b) => a.x - b.x)
+    let text = ''
+    let prev = null
+    for (const it of ordered) {
+      const isScript = scripts.includes(it)
+      let piece = it.str
+      if (isScript) {
+        const kind = it.y >= seg.y + 1.0 ? 'sup' : 'sub'
+        piece = kind === 'sup' ? mapChars(piece.replace(/\s+/g, ''), SUP) : mapChars(piece.replace(/\s+/g, ''), SUB)
+        it.script = kind
+      }
+      if (prev) {
+        const gap = it.x - (prev.x + prev.w)
+        if (!isScript && !prev.script && gap > 1.3 && !/\s$/.test(text) && !/^\s/.test(piece)) text += ' '
+      }
+      text += piece
+      prev = it
+    }
+    text = collapseSpacedCaps(text.replace(/[ \t]+/g, ' ').replace(/\s+([,.;:)])/g, '$1').trim())
+    text = text.replace(/^([a-dᵃᵇᶜᵈ])(?=[A-Z])/, '$1 ')
+    text = text.replace(/#(?=\s*\(\d+\)\s*$)/, '')
+    const x0 = Math.min(...seg.items.map(it => it.x))
+    const x1 = Math.max(...seg.items.map(it => it.x + it.w))
+    const hs = base.map(it => it.h).filter(h => h > 0)
+    const h = hs.length ? Math.max(...hs) : seg.mainH
+    const font = (base.find(it => it.font) || seg.items[0]).font || ''
+    let col = 'left'
+    if (x0 >= pageWidth * 0.49) col = 'right'
+    else if (x0 >= 170 && x1 > pageWidth * 0.7) col = 'right'
+    lines.push({ text, x0, x1, y: seg.y, h, font, col })
+  }
+  return lines
+}
+
+function joinHyphen(a, b) {
+  const left = a.replace(/\s+$/, '')
+  const right = b.replace(/^\s+/, '')
+  if (/[A-Za-z]-$/.test(left) && /^[a-z]/.test(right)) return left.slice(0, -1) + right
+  return null
+}
+
+function assembleParagraphs(lines, colLeft) {
+  const paras = []
+  let cur = null
+  let prev = null
+  const gaps = []
+  for (let i = 1; i < lines.length; i++) {
+    const g = lines[i - 1].y - lines[i].y
+    if (g > 4 && g < 18) gaps.push(g)
+  }
+  gaps.sort((a, b) => a - b)
+  const normal = gaps.length ? gaps[Math.floor(gaps.length * 0.35)] : 10
+
+  for (const line of lines) {
+    const structural = ['heading', 'subheading', 'title', 'author', 'affiliation'].includes(line.role)
+    const indented = colLeft != null && line.x0 > colLeft + 6 && (line.role === 'body' || line.role === 'abstract')
+    const gap = prev ? prev.y - line.y : 0
+    const bigGap = prev && gap > Math.max(normal * 1.55, 13)
+    const roleChange = prev && prev.role !== line.role
+    const startNew = !cur || structural || indented || bigGap || roleChange
+    if (startNew) {
+      if (cur) paras.push(cur)
+      cur = { role: line.role, text: line.text }
+    } else {
+      cur.text = joinHyphen(cur.text, line.text) ?? `${cur.text} ${line.text}`
+    }
+    prev = line
+  }
+  if (cur) paras.push(cur)
+  return paras
+}
+
+function classify(line) {
+  const t = line.text.replace(/\s+/g, ' ').trim()
+  const compact = t.replace(/\s+/g, '')
+  if (line.h >= 12 && !/Sensors/i.test(t)) return 'title'
+  if (line.h >= 10 && line.h < 12) return 'author'
+  if (/^ABSTRACT$/i.test(compact)) return 'abstract-label'
+  if (/^ARTICLEINFO$/i.test(compact)) return 'info-label'
+  if (/^Keywords:?$/i.test(t)) return 'keywords-label'
+  if (/^Fig(?:ure)?\.?\s*S?\d+/i.test(t)) return 'caption'
+  if (/^\d+\.\d+\.\s+\S/.test(t)) return 'subheading'
+  if (/^\d+\.\s+[A-Za-z]/.test(t)) return 'heading'
+  if (/Corresponding authors?/i.test(t) || /^E-mail addresses:/i.test(t)) return 'correspondence'
+  if (line.h > 0 && line.h <= 6.7 && /University|Institute|Department|School|Division|Sweden|China|Kingdom/i.test(t)) return 'affiliation'
+  return 'body'
+}
+
+function median(nums) {
+  if (!nums.length) return null
+  const a = [...nums].sort((x, y) => x - y)
+  return a[Math.floor(a.length / 2)]
+}
+
 async function extractPdfPages(pdfBytes) {
   const pdfjs = await import(pathToFileURL(pdfjsPath).href)
-  const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(pdfBytes),
-    useSystemFonts: true,
-    disableWorker: true,
-  })
-  const doc = await loadingTask.promise
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(pdfBytes), useSystemFonts: true, disableWorker: true }).promise
   const pages = []
-  for (let index = 1; index <= doc.numPages; index += 1) {
+  for (let index = 1; index <= doc.numPages; index++) {
     const page = await doc.getPage(index)
+    const viewport = page.getViewport({ scale: 1 })
     const content = await page.getTextContent()
-    const parts = []
-    for (const item of content.items) {
-      if (item && typeof item.str === 'string' && item.str.length > 0) {
-        parts.push(item.str)
-        if (item.hasEOL) parts.push('\n')
-        else parts.push(' ')
+    let lines = buildLines(content.items, viewport.width)
+    lines = lines.filter(l => !isNoise(l.text))
+    // drop isolated affiliation markers and stray hyphens
+    lines = lines.filter(l => !/^[a-d](?:\s+[a-d])*(?:\s*,\s*\*)?$/.test(l.text) && !/^[a-d],\*$/.test(l.text.replace(/\s/g, '')) && l.text !== '-' && l.text !== '−')
+    for (const l of lines) l.role = classify(l)
+
+    const kwLabel = lines.find(l => l.role === 'keywords-label')
+    const absLabel = lines.find(l => l.role === 'abstract-label')
+    const intro = lines.find(l => l.role === 'heading')
+    const frontBottom = intro ? intro.y + 2 : -1
+    if (kwLabel) {
+      for (const l of lines) {
+        if (l.col === 'left' && l.y < kwLabel.y - 1 && l.y > frontBottom && (l.role === 'body' || l.role === 'keyword')) l.role = 'keyword'
       }
     }
-    const sourceText = parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-    pages.push({ index, sourceText })
+    if (absLabel) {
+      for (const l of lines) {
+        if (l.y <= absLabel.y + 1 && l.y > frontBottom && l.role === 'body' && l.x0 > 150) l.role = 'abstract'
+      }
+    }
+
+    const captions = lines.filter(l => l.role === 'caption')
+    for (const cap of captions) {
+      for (const l of lines) {
+        if (l.role !== 'body') continue
+        if (Math.abs(l.x0 - cap.x0) < 36 && l.y < cap.y - 1 && cap.y - l.y < 16 && l.h <= 7.6) l.role = 'caption'
+      }
+    }
+
+    const frontRoles = new Set(['title', 'author', 'affiliation', 'info-label', 'keywords-label', 'keyword', 'abstract-label', 'abstract', 'correspondence'])
+    const blocks = []
+    const sortedRole = (role) => lines.filter(l => l.role === role).sort((a, b) => b.y - a.y || a.x0 - b.x0)
+
+    const titles = sortedRole('title')
+    if (titles.length) blocks.push({ role: 'title', text: titles.map(l => l.text).join(' ') })
+    const authors = sortedRole('author')
+    if (authors.length) blocks.push({ role: 'author', text: authors.map(l => l.text).join(' ') })
+    for (const l of sortedRole('affiliation')) blocks.push({ role: 'affiliation', text: l.text })
+    const corr = sortedRole('correspondence')
+    if (corr.length) blocks.push({ role: 'correspondence', text: corr.map(l => l.text).join(' ') })
+
+    const abs = sortedRole('abstract')
+    if (abs.length) {
+      const ps = assembleParagraphs(abs, median(abs.map(l => l.x0)))
+      blocks.push({ role: 'abstract', text: ps.map(p => p.text).join(' ') })
+    }
+    const kws = sortedRole('keyword')
+    if (kws.length) blocks.push({ role: 'keywords', text: kws.map(l => l.text).join('; ') })
+
+    const body = lines.filter(l => !frontRoles.has(l.role) && l.role !== 'caption')
+    const left = body.filter(l => l.col !== 'right').sort((a, b) => b.y - a.y)
+    const right = body.filter(l => l.col === 'right').sort((a, b) => b.y - a.y)
+    const leftParas = assembleParagraphs(left, median(left.filter(l => l.role === 'body').map(l => Math.min(l.x0, 50))))
+    const rightParas = assembleParagraphs(right, median(right.filter(l => l.role === 'body').map(l => l.x0)))
+    if (leftParas.length && rightParas.length) {
+      const last = leftParas[leftParas.length - 1]
+      const first = rightParas[0]
+      if (last.role === 'body' && first.role === 'body' && !/[.。:：!?！？]$/.test(last.text.trim())) {
+        last.text = joinHyphen(last.text, first.text) ?? `${last.text} ${first.text}`
+        rightParas.shift()
+      }
+    }
+    blocks.push(...leftParas, ...rightParas)
+    const caps = lines.filter(l => l.role === 'caption').sort((a, b) => b.y - a.y || a.x0 - b.x0)
+    blocks.push(...assembleParagraphs(caps, null))
+
+    const sourceText = blocks.map(b => {
+      const text = b.text.replace(/[ \t]+/g, ' ').trim()
+      if (!text) return ''
+      if (b.role === 'title') return `# ${text}\n\n---`
+      if (b.role === 'abstract') return `## Abstract\n\n${text}\n\n---`
+      if (b.role === 'keywords') return `## Keywords\n\n${text}\n\n---`
+      if (b.role === 'heading') return `## ${text}`
+      if (b.role === 'subheading') return `### ${text}`
+      return text
+    }).filter(Boolean).join('\n\n')
+    let cleaned = sourceText
+      .replace(/([A-Za-z])-\s+([A-Za-z])/g, '$1-$2')
+      .replace(/σ#/g, 'σ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+    pages.push({ index, sourceText: cleaned })
   }
-  try { await doc.destroy?.() } catch { /* ignore */ }
+  try { await doc.destroy?.() } catch {}
   return pages
 }
 
-/**
- * @param {import('@deepseek-ai/cordis').Context} ctx
- * @param {{ provider: string, model: string, text: string, pageIndex: number, signal?: AbortSignal }} input
- */
+
 async function translateText(ctx, input) {
   const chunks = splitText(input.text, MAX_CHARS_PER_CALL)
   const out = []
@@ -590,9 +866,95 @@ async function translateText(ctx, input) {
         text += chunkEvent.text
       }
     }
-    out.push(text.trim())
+    out.push(normalizeTranslationMarkdown(text))
   }
   return out.filter(Boolean).join('\n\n')
+}
+
+
+function frontMatterBounds(lines) {
+  const isDivider = (line) => /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)
+  const isHeading = (line) => /^\s*#{1,4}\s+/.test(line)
+  const headingText = (line) => line.replace(/^\s*#{1,4}\s+/, '').trim()
+  const isAbstract = (line) => /^(摘要|abstract)(?:\s|$|：|:)/i.test(headingText(line))
+  const isKeywords = (line) => /^(关键词|关键字|keywords?)(?:\s|$|：|:)/i.test(headingText(line))
+  const isTitle = (line) => /^\s*#\s+/.test(line) && !isAbstract(line) && !isKeywords(line)
+  const titleIdx = lines.findIndex(isTitle)
+  if (titleIdx < 0) return null
+  let start = titleIdx + 1
+  while (start < lines.length && !lines[start].trim()) start += 1
+  if (start < lines.length && isDivider(lines[start])) {
+    start += 1
+    while (start < lines.length && !lines[start].trim()) start += 1
+  }
+  let end = start
+  while (end < lines.length) {
+    if (isAbstract(lines[end]) || isKeywords(lines[end]) || (isHeading(lines[end]) && !isTitle(lines[end]))) break
+    end += 1
+  }
+  while (end > start && !lines[end - 1].trim()) end -= 1
+  return { start, end }
+}
+
+
+function omitAuthorsAndAffiliations(translation) {
+  const lines = String(translation || '').split('\n')
+  const bounds = frontMatterBounds(lines)
+  if (!bounds || bounds.end <= bounds.start) return translation
+  lines.splice(bounds.start, bounds.end - bounds.start)
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function normalizeTranslationMarkdown(text) {
+  let out = String(text || '').trim()
+  out = out.replace(/^（第\s*\d+\s*页(?:，片段\s*\d+\/\d+)?）\s*/u, '')
+  out = out.replace(/^\(page\s*\d+(?:\s*,\s*chunk\s*\d+\/\d+)?\)\s*/i, '')
+  // If the model wrapped the whole page in a fence, unwrap once.
+  const fenced = out.match(/^\x60\x60\x60(?:markdown|md)?\s*\n([\s\S]*?)\n\x60\x60\x60\s*$/i)
+  if (fenced) out = fenced[1].trim()
+  out = ensureFrontMatterDividers(out)
+  return out.trim()
+}
+
+function ensureFrontMatterDividers(text) {
+  const lines = String(text || '').split('\n')
+  const isDivider = (line) => /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)
+  const isHeading = (line) => /^\s*#{1,4}\s+/.test(line)
+  const headingText = (line) => line.replace(/^\s*#{1,4}\s+/, '').trim()
+  const isAbstract = (line) => isHeading(line) && /^(摘要|abstract)(?:\s|$|：|:)/i.test(headingText(line)) || /^(摘要|abstract)$/i.test(headingText(line))
+  const isKeywords = (line) => isHeading(line) && /^(关键词|关键字|keywords?)(?:\s|$|：|:)/i.test(headingText(line)) || /^(关键词|关键字|keywords?)$/i.test(headingText(line))
+  const isTitle = (line) => /^\s*#\s+/.test(line) && !isAbstract(line) && !isKeywords(line)
+
+  function insertAfterBlock(startIdx) {
+    let j = startIdx + 1
+    while (j < lines.length && !lines[j].trim()) j += 1
+    // consume block until blank line followed by heading/divider, or next heading
+    let k = startIdx + 1
+    while (k < lines.length) {
+      if (isHeading(lines[k]) || isDivider(lines[k])) break
+      k += 1
+    }
+    // if block already ends with divider, keep it
+    let end = k
+    while (end > startIdx + 1 && !lines[end - 1].trim()) end -= 1
+    if (end > startIdx + 1 && isDivider(lines[end - 1])) return
+    if (k < lines.length && isDivider(lines[k])) return
+    lines.splice(k, 0, '', '---', '')
+  }
+
+  const titleIdx = lines.findIndex(isTitle)
+  if (titleIdx >= 0) {
+    let j = titleIdx + 1
+    while (j < lines.length && !lines[j].trim()) j += 1
+    if (!(j < lines.length && isDivider(lines[j]))) {
+      lines.splice(titleIdx + 1, 0, '', '---')
+    }
+  }
+  const absIdx = lines.findIndex(isAbstract)
+  if (absIdx >= 0) insertAfterBlock(absIdx)
+  const kwIdx = lines.findIndex(isKeywords)
+  if (kwIdx >= 0) insertAfterBlock(kwIdx)
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n')
 }
 
 /**

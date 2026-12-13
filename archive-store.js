@@ -276,6 +276,7 @@ export async function exportArchiveZip(hash, env = process.env) {
   const safe = sanitizeHash(hash)
   const bundle = await getArchiveBundle(safe, env)
   if (!bundle) throw new Error('not_found')
+  bundle.pages = omitBackMatterFromPages(bundle.pages, 'translation')
   const dir = archiveDir(safe, env)
   const staging = join(tmpdir(), `lit-export-${safe.slice(0, 12)}-${randomUUID()}`)
   await ensureDir(staging)
@@ -377,3 +378,55 @@ export async function rebuildIndex(env = process.env) {
   await saveIndex({ version: 1, items }, env)
   return items
 }
+
+function headingPlain(line) {
+  return String(line || '').replace(/^\s*#{1,6}\s*/, '').replace(/\s+/g, ' ').trim()
+}
+
+function isBackMatterHeading(line) {
+  const text = headingPlain(line)
+  if (!text || text.length > 90) return false
+  return /^(?:references|bibliography|acknowledg(?:e)?ments?|data availability(?: statement)?|declaration of competing interests?|declaration of interests?|conflicts? of interest|competing interests?|credit authorship contribution statement|author contributions?(?: statement)?|funding|appendix(?:\s+[a-z0-9]+)?\.?\s+supporting information|supplementary (?:data|materials?)|参考文献|参考资料|致谢|鸣谢|数据可用性(?:声明|说明)?|数据说明|数据获取(?:声明)?|利益冲突(?:声明|说明)?|利益声明|竞争性利益(?:声明)?|作者贡献(?:声明|说明)?|补充材料(?:说明)?|附录\s*[A-Z0-9]?\s*[.、:]?\s*补充(?:材料|信息))\.?$/i.test(text)
+}
+
+function isCaptionBlock(text) {
+  return /^(?:fig(?:ure)?\.?|table|图|表)\s*\.?\s*\d+/i.test(String(text || '').trim())
+}
+
+function isBodyHeading(line) {
+  const raw = String(line || '').trim()
+  const text = headingPlain(raw)
+  if (!text || isBackMatterHeading(raw)) return false
+  if (/^(?:conclusion|conclusions|concluding remarks|结论|总结)\b/i.test(text)) return true
+  return /^#{1,6}\s+/.test(raw)
+}
+
+export function omitBackMatter(text, state) {
+  const source = String(text || '')
+  if (!source.trim()) return source
+  const blocks = source.split(/\n{2,}/)
+  const kept = []
+  for (const block of blocks) {
+    const first = block.split('\n').find((line) => line.trim()) || ''
+    if (isBackMatterHeading(first)) {
+      state.dropping = true
+      continue
+    }
+    if (state.dropping && isBodyHeading(first)) state.dropping = false
+    if (state.dropping && !isCaptionBlock(block)) continue
+    kept.push(block)
+  }
+  return kept.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+export function omitBackMatterFromPages(pages, field) {
+  if (!Array.isArray(pages)) return pages
+  const state = { dropping: false }
+  return pages.map((page) => {
+    if (!page || typeof page !== 'object') return page
+    const value = page[field]
+    if (typeof value !== 'string' || !value) return page
+    return { ...page, [field]: omitBackMatter(value, state) }
+  })
+}
+
