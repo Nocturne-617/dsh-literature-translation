@@ -118,6 +118,9 @@ function indexEntryFromMeta(meta) {
     pageCount: meta.pageCount ?? null,
     noteCount: meta.noteCount ?? 0,
     hasTranslation: Boolean(meta.hasTranslation),
+    translationIncompleteFrom: meta.translationIncompleteFrom == null
+      ? null
+      : Number(meta.translationIncompleteFrom) || null,
     provider: meta.provider || null,
     model: meta.model || null,
   }
@@ -215,6 +218,9 @@ export async function upsertArchive(input, env = process.env) {
     ? (Array.isArray(input.notes) ? input.notes : [])
     : await readNotes(hash, env)
 
+  const incompleteFrom = input.translationIncompleteFrom === undefined
+    ? (existing?.translationIncompleteFrom ?? null)
+    : input.translationIncompleteFrom
   const meta = {
     hash,
     fileName: input.fileName || existing?.fileName || 'document.pdf',
@@ -223,6 +229,7 @@ export async function upsertArchive(input, env = process.env) {
     pageCount: input.pageCount ?? existing?.pageCount ?? (pages.length || null),
     noteCount: notes.length,
     hasTranslation: pages.some(p => p && typeof p.translation === 'string' && p.translation.length > 0),
+    translationIncompleteFrom: incompleteFrom == null ? null : Number(incompleteFrom) || null,
     provider: input.provider ?? existing?.provider ?? null,
     model: input.model ?? existing?.model ?? null,
   }

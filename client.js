@@ -29,6 +29,9 @@ window.__ModuleLoader__.load({
       chatModelDisabledHint: '「对话单独使用」已关闭，对话使用翻译模型',
       noChatModel: '未选择对话模型',
       chatNeedChatModel: '已开启「对话单独使用」，请先在顶部选择对话模型',
+      thinking: '思考',
+      thinkingLevel: '思考档位',
+      thinkingOff: '关闭思考',
       startTranslate: '开始翻译',
       syncScroll: '同步滚动',
       refreshModels: '刷新模型',
@@ -38,6 +41,11 @@ window.__ModuleLoader__.load({
       noModels: '当前没有可用模型。请先在设置中配置模型服务商。',
       modelLoadError: '加载模型列表失败',
       translating: '正在翻译…',
+      progressParsing: '正在解析 PDF…',
+      progressSaving: '正在保存档案…',
+      progressPage: '正在翻译第 {n}/{total} 页',
+      statusIncomplete: '译文未完成，从第 {n} 页起可继续',
+      continueTranslate: '继续翻译',
       leftTitle: '原文 PDF',
       rightTitle: '中文译文',
       emptyLeft: '请选择一个 PDF 文件',
@@ -103,6 +111,9 @@ window.__ModuleLoader__.load({
       chatModelDisabledHint: '“Separate chat model” is off; chat uses the translation model',
       noChatModel: 'No chat model selected',
       chatNeedChatModel: '“Separate chat model” is on — choose a chat model in the toolbar first',
+      thinking: 'Thinking',
+      thinkingLevel: 'Thinking level',
+      thinkingOff: 'Thinking off',
       startTranslate: 'Translate',
       syncScroll: 'Sync scroll',
       refreshModels: 'Refresh models',
@@ -112,6 +123,11 @@ window.__ModuleLoader__.load({
       noModels: 'No models available. Configure a provider in Settings first.',
       modelLoadError: 'Failed to load models',
       translating: 'Translating…',
+      progressParsing: 'Parsing PDF…',
+      progressSaving: 'Saving archive…',
+      progressPage: 'Translating page {n}/{total}',
+      statusIncomplete: 'Translation incomplete — can continue from page {n}',
+      continueTranslate: 'Continue translation',
       leftTitle: 'Original PDF',
       rightTitle: 'Chinese translation',
       emptyLeft: 'Choose a PDF file',
@@ -174,6 +190,28 @@ window.__ModuleLoader__.load({
 
     // Toolbar chat-model preference (global, not per document). Stored in browser localStorage.
     const CHAT_MODEL_PREF_KEY = 'dsh-literature-translation:chat-model-prefs';
+    function modelEfforts(model) {
+      return Array.isArray(model?.efforts) ? model.efforts : [];
+    }
+    function offEffort(model) {
+      return modelEfforts(model).find(e => e.id === 'off') || null;
+    }
+    function levelEfforts(model) {
+      return modelEfforts(model).filter(e => e.id !== 'off');
+    }
+    function resolvedEffort(model, chosen) {
+      const efforts = modelEfforts(model);
+      if (!efforts.length) return '';
+      if (chosen && efforts.some(e => e.id === chosen)) return chosen;
+      if (model.defaultEffort && efforts.some(e => e.id === model.defaultEffort)) return model.defaultEffort;
+      const levels = levelEfforts(model);
+      return levels.length ? levels[levels.length - 1].id : efforts[0].id;
+    }
+    function effortForRequest(model, chosen) {
+      const effort = resolvedEffort(model, chosen);
+      return effort || undefined;
+    }
+
     function readChatModelPrefs() {
       try {
         const raw = window.localStorage.getItem(CHAT_MODEL_PREF_KEY);
@@ -181,9 +219,11 @@ window.__ModuleLoader__.load({
         return {
           separateChat: obj?.separateChat === true,
           chatSelection: typeof obj?.chatSelection === 'string' ? obj.chatSelection : '',
+          chatEffort: typeof obj?.chatEffort === 'string' ? obj.chatEffort : '',
+          translationEffort: typeof obj?.translationEffort === 'string' ? obj.translationEffort : '',
         };
       } catch {
-        return { separateChat: false, chatSelection: '' };
+        return { separateChat: false, chatSelection: '', chatEffort: '', translationEffort: '' };
       }
     }
     function writeChatModelPrefs(prefs) {
@@ -549,6 +589,7 @@ window.__ModuleLoader__.load({
 .lit-btn-primary:hover:not(:disabled){filter:brightness(1.05)}
 .lit-btn-danger{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
 .lit-select{min-width:180px;max-width:320px}
+.lit-effort-select{min-width:88px;max-width:140px}
 .lit-model-label[data-disabled=true]{opacity:.45}
 .lit-chat-hint{font-size:12px;color:var(--dsw-alias-state-warn-primary)}
 .lit-file-name,.lit-status,.lit-hint{font-size:12px;color:var(--dsw-alias-label-secondary)}
@@ -1072,6 +1113,34 @@ window.__ModuleLoader__.load({
       );
     }
 
+
+    function pageLooksComplete(row) {
+      if (!row) return false;
+      if (row.complete === true || row.skipped === true) return true;
+      return typeof row.translation === 'string' && row.translation.trim().length > 0;
+    }
+
+    function findIncompleteFrom(pages, pageCount) {
+      if (!Array.isArray(pages) || !pages.length) return null;
+      const byIndex = new Map(pages.filter(p => p && p.index != null).map(p => [Number(p.index), p]));
+      const max = Number(pageCount) > 0
+        ? Number(pageCount)
+        : Math.max(...[...byIndex.keys()]);
+      for (let i = 1; i <= max; i += 1) {
+        if (!pageLooksComplete(byIndex.get(i))) return i;
+      }
+      return null;
+    }
+
+    function upsertPageList(list, page) {
+      const next = Array.isArray(list) ? [...list] : [];
+      const idx = next.findIndex(p => Number(p.index) === Number(page.index));
+      if (idx >= 0) next[idx] = page;
+      else next.push(page);
+      next.sort((a, b) => Number(a.index) - Number(b.index));
+      return next;
+    }
+
     function LiteratureTranslationPage({ remote, t }) {
       useStyles();
       const fileInputRef = useRef(null);
@@ -1097,10 +1166,16 @@ window.__ModuleLoader__.load({
       if (chatPrefsInitRef.current === null) chatPrefsInitRef.current = readChatModelPrefs();
       const [separateChat, setSeparateChat] = useState(chatPrefsInitRef.current.separateChat);
       const [chatSelection, setChatSelection] = useState(chatPrefsInitRef.current.chatSelection);
+      const [translationEffort, setTranslationEffort] = useState(chatPrefsInitRef.current.translationEffort);
+      const [chatEffort, setChatEffort] = useState(chatPrefsInitRef.current.chatEffort);
+      const lastTranslationLevelRef = useRef('');
+      const lastChatLevelRef = useRef('');
       const [syncScroll, setSyncScroll] = useState(false);
       const [busy, setBusy] = useState(false);
       const [chatBusy, setChatBusy] = useState(false);
       const [status, setStatus] = useState({ tone: 'warn', text: t('statusNeedBoth') });
+      const [progressText, setProgressText] = useState('');
+      const [docPageCount, setDocPageCount] = useState(null);
       const [pages, setPages] = useState(null);
       const [notes, setNotes] = useState([]);
       const [chat, setChat] = useState([]);
@@ -1123,9 +1198,11 @@ window.__ModuleLoader__.load({
       const chatSelectValue = selectedChat ? chatSelection : '';
 
       useEffect(() => {
-        writeChatModelPrefs({ separateChat, chatSelection });
-      }, [separateChat, chatSelection]);
+        writeChatModelPrefs({ separateChat, chatSelection, chatEffort, translationEffort });
+      }, [separateChat, chatSelection, chatEffort, translationEffort]);
       const canTranslate = Boolean(pdfBase64 && selected && !busy);
+      const incompleteFrom = useMemo(() => findIncompleteFrom(pages, docPageCount), [pages, docPageCount]);
+      const hasIncompleteTranslation = incompleteFrom != null;
 
       const loadModels = useCallback(async () => {
         setModelsStatus('loading');
@@ -1141,11 +1218,18 @@ window.__ModuleLoader__.load({
           const options = [];
           for (const group of catalog.groups || []) {
             for (const model of group.models || []) {
+              const efforts = Array.isArray(model.reasoning?.efforts)
+                ? model.reasoning.efforts
+                    .filter(e => e && typeof e.id === 'string' && e.id)
+                    .map(e => ({ id: e.id, name: typeof e.name === 'string' && e.name ? e.name : e.id }))
+                : [];
               options.push({
                 key: `${group.id}::${model.id}`,
                 provider: group.id,
                 model: model.id,
                 label: `${group.name || group.id} / ${model.name || model.id}`,
+                efforts,
+                defaultEffort: typeof model.reasoning?.defaultEffort === 'string' ? model.reasoning.defaultEffort : '',
               });
             }
           }
@@ -1167,10 +1251,18 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (busy) return;
-        if (pages) setStatus({ tone: 'success', text: t('statusDone') });
-        else if (pdfBase64 && selected) setStatus({ tone: 'muted', text: t('statusReady') });
-        else setStatus({ tone: 'warn', text: t('statusNeedBoth') });
-      }, [pdfBase64, selected, pages, busy, t]);
+        setStatus((prev) => {
+          // Keep failure reasons visible; do not overwrite with ready/done text.
+          if (prev.tone === 'error') return prev;
+          const incomplete = findIncompleteFrom(pages, docPageCount);
+          if (pages && incomplete != null) {
+            return { tone: 'warn', text: t('statusIncomplete', { n: incomplete }) };
+          }
+          if (pages) return { tone: 'success', text: t('statusDone') };
+          if (pdfBase64 && selected) return { tone: 'muted', text: t('statusReady') };
+          return { tone: 'warn', text: t('statusNeedBoth') };
+        });
+      }, [pdfBase64, selected, pages, docPageCount, busy, t]);
 
       const resetWorkspace = useCallback(() => {
         setFileName('');
@@ -1178,6 +1270,7 @@ window.__ModuleLoader__.load({
         setPdfBase64(null);
         setDocHash(null);
         setPages(null);
+        setDocPageCount(null);
         setNotes([]);
         setChat([]);
         setPendingMark(null);
@@ -1274,11 +1367,16 @@ window.__ModuleLoader__.load({
               setPdfBytes(bytes);
               setPdfBase64(b64);
               setPages(Array.isArray(data.pages) && data.pages.length ? data.pages : null);
+              setDocPageCount(typeof data.meta?.pageCount === 'number' ? data.meta.pageCount : (Array.isArray(data.pages) ? data.pages.length : null));
               setNotes(Array.isArray(data.notes) ? data.notes : []);
               setChat(Array.isArray(data.chat) ? data.chat : []);
               setPendingMark(null);
               setCitedIds([]);
-              setStatus({ tone: 'success', text: t('restored') });
+              if (data.meta?.translationIncompleteFrom != null) {
+                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: data.meta.translationIncompleteFrom }) });
+              } else {
+                setStatus({ tone: 'success', text: t('restored') });
+              }
               void refreshLibrary();
               return;
             }
@@ -1290,6 +1388,7 @@ window.__ModuleLoader__.load({
         setPdfBytes(bytes);
         setPdfBase64(b64);
         setPages(null);
+        setDocPageCount(null);
         setNotes([]);
         setChat([]);
         setPendingMark(null);
@@ -1340,11 +1439,16 @@ window.__ModuleLoader__.load({
           setPdfBytes(bytes);
           setPdfBase64(bytesToBase64(bytes));
           setPages(Array.isArray(metaData.pages) && metaData.pages.length ? metaData.pages : null);
+          setDocPageCount(typeof metaData.meta?.pageCount === 'number' ? metaData.meta.pageCount : (Array.isArray(metaData.pages) ? metaData.pages.length : null));
           setNotes(Array.isArray(metaData.notes) ? metaData.notes : []);
           setChat(Array.isArray(metaData.chat) ? metaData.chat : []);
           setPendingMark(null);
           setCitedIds([]);
-          setStatus({ tone: 'success', text: t('restored') });
+          if (metaData.meta?.translationIncompleteFrom != null) {
+            setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+          } else {
+            setStatus({ tone: 'success', text: t('restored') });
+          }
         } catch (err) {
           setStatus({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
         }
@@ -1356,36 +1460,146 @@ window.__ModuleLoader__.load({
         const ac = new AbortController();
         abortRef.current = ac;
         setBusy(true);
-        setStatus({ tone: 'muted', text: t('translating') });
+        setProgressText(t('progressParsing'));
+        setStatus({ tone: 'muted', text: t('progressParsing') });
+        let sawTerminal = false;
         try {
           const response = await fetch(TRANSLATE_ROUTE, {
             method: 'POST',
             credentials: 'include',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', accept: 'application/x-ndjson, application/json' },
             signal: ac.signal,
             body: JSON.stringify({
               provider: selected.provider,
               model: selected.model,
+              reasoningEffort: effortForRequest(selected, translationEffort),
               pdfBase64,
               fileName,
               hash: docHash,
             }),
           });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok || data.ok !== true) {
-            throw new Error(data.message || `${t('statusError')} (${response.status})`);
+
+          const contentType = response.headers.get('content-type') || '';
+          if (!response.ok && !contentType.includes('ndjson')) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.message || (t('statusError') + ' (' + response.status + ')'));
           }
-          skipNextSaveRef.current = true;
-          setPages(data.pages || []);
-          setStatus({ tone: 'success', text: t('statusDone') });
-          void refreshLibrary();
+
+          // Legacy JSON response fallback (non-streaming).
+          if (contentType.includes('application/json') && !contentType.includes('ndjson')) {
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.ok !== true) {
+              if (Array.isArray(data.pages) && data.pages.length) {
+                skipNextSaveRef.current = true;
+                setPages(data.pages);
+              }
+              throw new Error(data.message || (t('statusError') + ' (' + response.status + ')'));
+            }
+            skipNextSaveRef.current = true;
+            setPages(data.pages || []);
+            setStatus({ tone: 'success', text: t('statusDone') });
+            setProgressText('');
+            void refreshLibrary();
+            sawTerminal = true;
+            return;
+          }
+
+          if (!response.body) throw new Error(t('statusError'));
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let latestPages = Array.isArray(pages) ? pages.slice() : [];
+
+          const handleEvent = (ev) => {
+            if (!ev || typeof ev !== 'object') return;
+            if (ev.type === 'progress' && typeof ev.message === 'string') {
+              if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
+              setProgressText(ev.message);
+              setStatus({ tone: 'muted', text: ev.message });
+              return;
+            }
+            if (ev.type === 'page' && ev.page && ev.page.index != null) {
+              if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
+              latestPages = upsertPageList(latestPages, ev.page);
+              skipNextSaveRef.current = true;
+              setPages(latestPages);
+              return;
+            }
+            if (ev.type === 'done') {
+              sawTerminal = true;
+              skipNextSaveRef.current = true;
+              latestPages = Array.isArray(ev.pages) ? ev.pages : latestPages;
+              if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
+              else setDocPageCount(latestPages.length || null);
+              setPages(latestPages);
+              setProgressText('');
+              setStatus({ tone: 'success', text: t('statusDone') });
+              void refreshLibrary();
+              return;
+            }
+            if (ev.type === 'error' || ev.type === 'incomplete') {
+              sawTerminal = true;
+              if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
+              if (Array.isArray(ev.pages) && ev.pages.length) {
+                skipNextSaveRef.current = true;
+                latestPages = ev.pages;
+                setPages(latestPages);
+              }
+              setProgressText('');
+              const msg = typeof ev.message === 'string' && ev.message
+                ? ev.message
+                : t('statusError');
+              setStatus({ tone: ev.type === 'incomplete' ? 'warn' : 'error', text: msg });
+              void refreshLibrary();
+            }
+          };
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = buffer.indexOf('\n')) >= 0) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              if (!line) continue;
+              let ev;
+              try { ev = JSON.parse(line); } catch { continue; }
+              handleEvent(ev);
+            }
+          }
+          const tail = buffer.trim();
+          if (tail) {
+            try { handleEvent(JSON.parse(tail)); } catch { /* ignore */ }
+          }
+          if (!sawTerminal) {
+            setProgressText('');
+            const incomplete = findIncompleteFrom(latestPages, docPageCount);
+            if (latestPages.length) {
+              skipNextSaveRef.current = true;
+              setPages(latestPages);
+            }
+            if (incomplete != null) {
+              setStatus({ tone: 'warn', text: t('statusIncomplete', { n: incomplete }) });
+            } else if (latestPages.length) {
+              setStatus({ tone: 'success', text: t('statusDone') });
+            } else {
+              setStatus({ tone: 'error', text: t('statusError') });
+            }
+            void refreshLibrary();
+          }
         } catch (error) {
-          if (error?.name === 'AbortError') setStatus({ tone: 'warn', text: t('cancelled') });
-          else setStatus({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+          if (error?.name === 'AbortError') {
+            setProgressText('');
+            setStatus({ tone: 'warn', text: t('cancelled') });
+          } else {
+            setProgressText('');
+            setStatus({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+          }
         } finally {
           setBusy(false);
         }
-      }, [canTranslate, selected, pdfBase64, fileName, docHash, t, refreshLibrary]);
+      }, [canTranslate, selected, pdfBase64, fileName, docHash, t, refreshLibrary, translationEffort, pages]);
 
       const translationExcerptFor = useCallback((page, excerpt) => {
         if (!pages || !page) return '';
@@ -1479,6 +1693,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({
               provider: chatTarget.provider,
               model: chatTarget.model,
+              reasoningEffort: effortForRequest(chatTarget, separateChat ? chatEffort : translationEffort),
               hash: docHash,
               question,
               history: history.filter(m => m.role === 'user' || m.role === 'assistant').slice(0, -1).map(m => ({
@@ -1637,7 +1852,7 @@ window.__ModuleLoader__.load({
               ),
             )),
           )
-        : h('div', { className: 'lit-empty' }, busy ? t('translating') : t('emptyRight'));
+        : h('div', { className: 'lit-empty' }, busy ? (progressText || t('translating')) : t('emptyRight'));
 
       const citedNotes = notes.filter(n => citedIds.includes(n.id));
 
@@ -1694,6 +1909,47 @@ window.__ModuleLoader__.load({
               h('option', { value: '' }, modelsStatus === 'loading' ? t('loadingModels') : (models.length ? t('noModel') : t('noModels'))),
               ...models.map(m => h('option', { key: m.key, value: m.key }, m.label)),
             ),
+            (() => {
+              const efforts = modelEfforts(selected);
+              if (!selected || !efforts.length) return null;
+              const off = offEffort(selected);
+              const levels = levelEfforts(selected);
+              const current = resolvedEffort(selected, translationEffort);
+              const thinkingOn = !(off && current === 'off');
+              return h(React.Fragment, null,
+                off ? h('button', {
+                  type: 'button',
+                  className: 'lit-toggle',
+                  role: 'switch',
+                  id: 'lit-translation-thinking-switch',
+                  'aria-checked': thinkingOn ? 'true' : 'false',
+                  'aria-pressed': thinkingOn ? 'true' : 'false',
+                  disabled: busy,
+                  onClick: () => {
+                    if (thinkingOn) {
+                      if (current && current !== 'off') lastTranslationLevelRef.current = current;
+                      setTranslationEffort('off');
+                    } else {
+                      const remembered = lastTranslationLevelRef.current;
+                      const fallback = (remembered && levels.some(e => e.id === remembered))
+                        ? remembered
+                        : ((selected.defaultEffort && selected.defaultEffort !== 'off' && levels.some(e => e.id === selected.defaultEffort))
+                          ? selected.defaultEffort
+                          : (levels[levels.length - 1] ? levels[levels.length - 1].id : ''));
+                      setTranslationEffort(fallback);
+                    }
+                  },
+                }, t('thinking')) : null,
+                levels.length ? h('label', { className: 'lit-file-name', htmlFor: 'lit-translation-effort-select' }, t('thinkingLevel')) : null,
+                levels.length ? h('select', {
+                  id: 'lit-translation-effort-select',
+                  className: 'lit-select lit-effort-select',
+                  value: thinkingOn ? current : ((lastTranslationLevelRef.current && levels.some(e => e.id === lastTranslationLevelRef.current)) ? lastTranslationLevelRef.current : (levels[levels.length - 1] ? levels[levels.length - 1].id : '')),
+                  disabled: busy || !thinkingOn,
+                  onChange: (e) => setTranslationEffort(e.target.value),
+                }, levels.map(e => h('option', { key: e.id, value: e.id }, e.name))) : null,
+              );
+            })(),
             h('button', {
               type: 'button',
               className: 'lit-toggle',
@@ -1722,6 +1978,48 @@ window.__ModuleLoader__.load({
               h('option', { value: '' }, modelsStatus === 'loading' ? t('loadingModels') : (models.length ? t('noChatModel') : t('noModels'))),
               ...models.map(m => h('option', { key: m.key, value: m.key }, m.label)),
             ),
+            (() => {
+              const model = selectedChat;
+              const efforts = modelEfforts(model);
+              if (!separateChat || !model || !efforts.length) return null;
+              const off = offEffort(model);
+              const levels = levelEfforts(model);
+              const current = resolvedEffort(model, chatEffort);
+              const thinkingOn = !(off && current === 'off');
+              return h(React.Fragment, null,
+                off ? h('button', {
+                  type: 'button',
+                  className: 'lit-toggle',
+                  role: 'switch',
+                  id: 'lit-chat-thinking-switch',
+                  'aria-checked': thinkingOn ? 'true' : 'false',
+                  'aria-pressed': thinkingOn ? 'true' : 'false',
+                  disabled: busy,
+                  onClick: () => {
+                    if (thinkingOn) {
+                      if (current && current !== 'off') lastChatLevelRef.current = current;
+                      setChatEffort('off');
+                    } else {
+                      const remembered = lastChatLevelRef.current;
+                      const fallback = (remembered && levels.some(e => e.id === remembered))
+                        ? remembered
+                        : ((model.defaultEffort && model.defaultEffort !== 'off' && levels.some(e => e.id === model.defaultEffort))
+                          ? model.defaultEffort
+                          : (levels[levels.length - 1] ? levels[levels.length - 1].id : ''));
+                      setChatEffort(fallback);
+                    }
+                  },
+                }, t('thinking')) : null,
+                levels.length ? h('label', { className: 'lit-file-name', htmlFor: 'lit-chat-effort-select' }, t('thinkingLevel')) : null,
+                levels.length ? h('select', {
+                  id: 'lit-chat-effort-select',
+                  className: 'lit-select lit-effort-select',
+                  value: thinkingOn ? current : ((lastChatLevelRef.current && levels.some(e => e.id === lastChatLevelRef.current)) ? lastChatLevelRef.current : (levels[levels.length - 1] ? levels[levels.length - 1].id : '')),
+                  disabled: busy || !thinkingOn,
+                  onChange: (e) => setChatEffort(e.target.value),
+                }, levels.map(e => h('option', { key: e.id, value: e.id }, e.name))) : null,
+              );
+            })(),
             h('button', {
               type: 'button', className: 'lit-btn', disabled: busy,
               onClick: () => void loadModels(),
@@ -1733,7 +2031,7 @@ window.__ModuleLoader__.load({
               className: 'lit-btn lit-btn-primary',
               disabled: !canTranslate,
               onClick: () => void onTranslate(),
-            }, busy ? t('translating') : t('startTranslate')),
+            }, busy ? (progressText || t('translating')) : (hasIncompleteTranslation ? t('continueTranslate') : t('startTranslate'))),
             h('button', {
               type: 'button',
               className: 'lit-toggle',

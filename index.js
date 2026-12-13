@@ -31,6 +31,7 @@ import {
   listArchives,
   newNoteId,
   readPdf,
+  readPages,
   rebuildIndex,
   sha256Hex,
   upsertArchive,
@@ -152,6 +153,7 @@ async function handleTranslate(ctx, request) {
 
     const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
     const model = typeof body.model === 'string' ? body.model.trim() : ''
+    const reasoningEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : ''
     const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64 : ''
     const fileName = typeof body.fileName === 'string' ? body.fileName : 'document.pdf'
     const hashInput = typeof body.hash === 'string' ? body.hash.trim().toLowerCase() : ''
@@ -178,97 +180,298 @@ async function handleTranslate(ctx, request) {
       return jsonResponse({ error: 'hash_mismatch', message: '内容哈希与 PDF 不一致' }, 400)
     }
 
-    let pages
-    try {
-      pages = await extractPdfPages(pdfBytes)
-    } catch (error) {
-      return jsonResponse({
-        error: 'parse_failed',
-        message: `PDF 解析失败：${error instanceof Error ? error.message : String(error)}`,
-      }, 422)
-    }
+    const encoder = new TextEncoder()
+    let streamClosed = false
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (obj) => {
+          if (streamClosed) return
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`))
+          } catch {
+            streamClosed = true
+          }
+        }
+        const close = () => {
+          if (streamClosed) return
+          streamClosed = true
+          try { controller.close() } catch { /* already closed */ }
+        }
 
-    if (pages.length === 0) {
-      return jsonResponse({ error: 'empty_pdf', message: 'PDF 没有可解析的页面' }, 422)
-    }
+        // Client disconnect must not discard completed pages. Model calls do not
+        // use request.signal; we only stop between pages after persisting progress.
+        let clientDisconnected = Boolean(request.signal?.aborted)
+        const onAbort = () => { clientDisconnected = true }
+        try {
+          request.signal?.addEventListener?.('abort', onAbort)
 
-    const signal = request.signal
-    const translated = []
-    const backMatterState = { dropping: false }
-    for (const page of pages) {
-      signal.throwIfAborted?.()
-      if (!page.sourceText) {
-        translated.push({
-          index: page.index,
-          sourceText: '',
-          translation: '',
-          skipped: true,
-        })
-        continue
-      }
-      const sourceForTranslation = omitBackMatter(page.sourceText, backMatterState)
-      if (!sourceForTranslation) {
-        translated.push({
-          index: page.index,
-          sourceText: page.sourceText,
-          translation: '',
-          skipped: false,
-        })
-        continue
-      }
-      try {
-        const translation = await translateText(ctx, {
-          provider,
-          model,
-          text: sourceForTranslation,
-          pageIndex: page.index,
-          signal,
-        })
-        translated.push({
-          index: page.index,
-          sourceText: page.sourceText,
-          translation: omitAuthorsAndAffiliations(translation),
-          skipped: false,
-        })
-      } catch (error) {
-        return jsonResponse({
-          error: 'translation_error',
-          message: `第 ${page.index} 页翻译失败：${error instanceof Error ? error.message : String(error)}`,
-          pages: translated,
-          failedPage: page.index,
-          hash,
-        }, 502)
-      }
-    }
+          send({ type: 'progress', phase: 'parsing', message: '正在解析 PDF…' })
 
-    omitBackMatterFromPages(translated, 'translation')
+          let pages
+          try {
+            pages = await extractPdfPages(pdfBytes)
+          } catch (error) {
+            send({
+              type: 'error',
+              error: 'parse_failed',
+              message: `PDF 解析失败：${error instanceof Error ? error.message : String(error)}`,
+              pages: [],
+              hash,
+            })
+            close()
+            return
+          }
 
-    let meta = null
-    try {
-      meta = await upsertArchive({
-        hash,
-        fileName,
-        pdfBytes,
-        pages: translated,
-        provider,
-        model,
-        pageCount: pages.length,
-      })
-    } catch (error) {
-      // Translation succeeded; persistence failure should not discard the result.
-      meta = { hash, persistError: error instanceof Error ? error.message : String(error) }
-    }
+          if (pages.length === 0) {
+            send({
+              type: 'error',
+              error: 'empty_pdf',
+              message: 'PDF 没有可解析的页面',
+              pages: [],
+              hash,
+            })
+            close()
+            return
+          }
 
-    return jsonResponse({
-      ok: true,
-      fileName,
-      provider,
-      model,
-      hash,
-      pageCount: pages.length,
-      pages: translated,
-      archive: meta,
-      libraryRoot: libraryRoot(),
+          let existingPages = []
+          try {
+            existingPages = await readPages(hash)
+          } catch {
+            existingPages = []
+          }
+          const existingByIndex = new Map(
+            existingPages.filter(p => p && typeof p.index === 'number').map(p => [p.index, p]),
+          )
+
+          const translated = []
+          const backMatterState = { dropping: false }
+          let incompleteFrom = null
+          let stopReason = null
+
+          const pageIsComplete = (row) => {
+            if (!row) return false
+            if (row.complete === true || row.skipped === true) return true
+            return typeof row.translation === 'string' && row.translation.trim().length > 0
+          }
+
+          // If every page is already complete, treat this as a fresh full retranslation.
+          const allExistingComplete = pages.length > 0
+            && pages.every(p => pageIsComplete(existingByIndex.get(p.index)))
+          if (allExistingComplete) {
+            existingByIndex.clear()
+          }
+
+          const persistProgress = async (incomplete) => {
+            omitBackMatterFromPages(translated, 'translation')
+            send({ type: 'progress', phase: 'saving', message: '正在保存档案…' })
+            try {
+              const meta = await upsertArchive({
+                hash,
+                fileName,
+                pdfBytes,
+                pages: translated,
+                provider,
+                model,
+                pageCount: pages.length,
+                translationIncompleteFrom: incomplete,
+              })
+              return meta
+            } catch (error) {
+              return {
+                hash,
+                persistError: error instanceof Error ? error.message : String(error),
+                translationIncompleteFrom: incomplete,
+              }
+            }
+          }
+
+          for (const page of pages) {
+            if (clientDisconnected) {
+              incompleteFrom = page.index
+              stopReason = 'disconnected'
+              break
+            }
+
+            const existing = existingByIndex.get(page.index)
+            if (pageIsComplete(existing)) {
+              // Keep previously finished pages; still advance back-matter state from source.
+              if (page.sourceText) omitBackMatter(page.sourceText, backMatterState)
+              const kept = {
+                index: page.index,
+                sourceText: typeof existing.sourceText === 'string' ? existing.sourceText : page.sourceText,
+                translation: typeof existing.translation === 'string' ? existing.translation : '',
+                skipped: Boolean(existing.skipped),
+                complete: true,
+              }
+              translated.push(kept)
+              send({
+                type: 'progress',
+                phase: 'translating',
+                page: page.index,
+                pageCount: pages.length,
+                message: `正在翻译第 ${page.index}/${pages.length} 页`,
+                reused: true,
+              })
+              send({ type: 'page', page: kept, pageCount: pages.length })
+              continue
+            }
+
+            send({
+              type: 'progress',
+              phase: 'translating',
+              page: page.index,
+              pageCount: pages.length,
+              message: `正在翻译第 ${page.index}/${pages.length} 页`,
+            })
+
+            if (!page.sourceText) {
+              const row = {
+                index: page.index,
+                sourceText: '',
+                translation: '',
+                skipped: true,
+                complete: true,
+              }
+              translated.push(row)
+              send({ type: 'page', page: row, pageCount: pages.length })
+              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+              continue
+            }
+
+            const sourceForTranslation = omitBackMatter(page.sourceText, backMatterState)
+            if (!sourceForTranslation) {
+              const row = {
+                index: page.index,
+                sourceText: page.sourceText,
+                translation: '',
+                skipped: false,
+                complete: true,
+              }
+              translated.push(row)
+              send({ type: 'page', page: row, pageCount: pages.length })
+              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+              continue
+            }
+
+            try {
+              // Intentionally omit request.signal so a client idle/disconnect does not
+              // abort the in-flight page and throw away work. Between-page checks above
+              // still stop further pages after disconnect, after saving progress.
+              const translation = await translateText(ctx, {
+                provider,
+                model,
+                reasoningEffort,
+                text: sourceForTranslation,
+                pageIndex: page.index,
+                signal: undefined,
+              })
+              const row = {
+                index: page.index,
+                sourceText: page.sourceText,
+                translation: omitAuthorsAndAffiliations(translation),
+                skipped: false,
+                complete: true,
+              }
+              translated.push(row)
+              send({ type: 'page', page: row, pageCount: pages.length })
+              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+            } catch (error) {
+              incompleteFrom = page.index
+              const message = `第 ${page.index} 页翻译失败：${error instanceof Error ? error.message : String(error)}`
+              const meta = await persistProgress(incompleteFrom)
+              send({
+                type: 'error',
+                error: 'translation_error',
+                message,
+                pages: translated,
+                failedPage: page.index,
+                incompleteFrom,
+                hash,
+                archive: meta,
+                pageCount: pages.length,
+              })
+              close()
+              return
+            }
+          }
+
+          if (stopReason === 'disconnected') {
+            const meta = await persistProgress(incompleteFrom)
+            const lastSaved = incompleteFrom == null ? 0 : incompleteFrom - 1
+            send({
+              type: 'incomplete',
+              error: 'disconnected',
+              message: lastSaved > 0
+                ? `连接已中断，已保存至第 ${lastSaved} 页；可再次点击继续翻译未完成的页`
+                : '连接已中断；已保存当前进度，可再次点击继续翻译',
+              pages: translated,
+              incompleteFrom,
+              hash,
+              archive: meta,
+              pageCount: pages.length,
+            })
+            close()
+            return
+          }
+
+          omitBackMatterFromPages(translated, 'translation')
+          send({ type: 'progress', phase: 'saving', message: '正在保存档案…' })
+          let meta = null
+          try {
+            meta = await upsertArchive({
+              hash,
+              fileName,
+              pdfBytes,
+              pages: translated,
+              provider,
+              model,
+              pageCount: pages.length,
+              translationIncompleteFrom: null,
+            })
+          } catch (error) {
+            meta = {
+              hash,
+              persistError: error instanceof Error ? error.message : String(error),
+              translationIncompleteFrom: null,
+            }
+          }
+
+          send({
+            type: 'done',
+            ok: true,
+            fileName,
+            provider,
+            model,
+            hash,
+            pageCount: pages.length,
+            pages: translated,
+            archive: meta,
+            libraryRoot: libraryRoot(),
+            incompleteFrom: null,
+          })
+          close()
+        } catch (error) {
+          send({
+            type: 'error',
+            error: 'internal',
+            message: error instanceof Error ? error.message : String(error),
+            pages: [],
+            hash,
+          })
+          close()
+        } finally {
+          request.signal?.removeEventListener?.('abort', onAbort)
+        }
+      },
+    })
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+      },
     })
   } catch (error) {
     if (error?.name === 'AbortError') {
@@ -280,6 +483,7 @@ async function handleTranslate(ctx, request) {
     }, 500)
   }
 }
+
 
 /**
  * Document-scoped chat using the toolbar-selected model via prepareCall.
@@ -295,6 +499,7 @@ async function handleChat(ctx, request) {
 
     const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
     const model = typeof body.model === 'string' ? body.model.trim() : ''
+    const reasoningEffort = typeof body.reasoningEffort === 'string' ? body.reasoningEffort.trim() : ''
     const question = typeof body.question === 'string' ? body.question.trim() : ''
     const hash = typeof body.hash === 'string' ? body.hash.trim().toLowerCase() : ''
     const history = Array.isArray(body.history) ? body.history : []
@@ -333,6 +538,7 @@ async function handleChat(ctx, request) {
       provider,
       model,
       maxTokens: 4096,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
     }, signal)
     const options = {
       ...call.config,
@@ -849,6 +1055,7 @@ async function translateText(ctx, input) {
       provider: input.provider,
       model: input.model,
       maxTokens: 8192,
+      ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
     }, input.signal)
     const options = {
       ...call.config,
