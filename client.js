@@ -94,6 +94,7 @@ window.__ModuleLoader__.load({
       emptyRight: '译文将显示在这里',
       pageLabel: '第 {n} 页',
       skipped: '（本页无文本，已跳过）',
+      skippedCover: '（期刊封面页，无论文正文，已跳过）',
       skippedBackMatter: '（本页为文末无关内容，已省略）',
       emptyTranslation: '（本页译文为空，可继续翻译重试）',
       statusReady: '已选择文件与模型，可以开始翻译',
@@ -207,6 +208,7 @@ window.__ModuleLoader__.load({
       emptyRight: 'Translation will appear here',
       pageLabel: 'Page {n}',
       skipped: '(No text on this page)',
+      skippedCover: '(Journal cover page — no article text, skipped)',
       skippedBackMatter: '(Back-matter on this page was omitted)',
       emptyTranslation: '(Empty translation — continue to retry)',
       statusReady: 'File and model selected — ready to translate',
@@ -1684,12 +1686,13 @@ window.__ModuleLoader__.load({
     function pageLooksComplete(row) {
       if (!row) return false;
       if (row.skipped === true) return true;
-      if (row.emptyReason === 'back_matter' || row.emptyReason === 'no_source') return true;
+      if (row.emptyReason === 'back_matter' || row.emptyReason === 'no_source' || row.emptyReason === 'cover') return true;
       return typeof row.translation === 'string' && row.translation.trim().length > 0;
     }
 
     function pageTranslationPlaceholder(page, t) {
       if (!page) return '';
+      if (page.emptyReason === 'cover') return t('skippedCover');
       if (page.skipped || page.emptyReason === 'no_source') return t('skipped');
       if (page.emptyReason === 'back_matter') return t('skippedBackMatter');
       if (!(page.translation || '').trim()) return t('emptyTranslation');

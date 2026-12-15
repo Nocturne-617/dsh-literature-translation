@@ -163,6 +163,50 @@ export async function archiveExists(hash, env = process.env) {
   return pathExists(join(archiveDir(hash, env), 'meta.json'))
 }
 
+/** NDJSON run logs kept beside the archive; they cannot be rebuilt after the fact. */
+export const ARCHIVE_LOG_FILES = {
+  events: 'events.jsonl',
+  translation: 'translation-log.jsonl',
+}
+
+const MAX_LOG_LINES = 5000
+
+/**
+ * Append NDJSON entries to a per-archive log. The file is trimmed to the most recent
+ * MAX_LOG_LINES so repeated "继续翻译" runs cannot grow it without bound.
+ */
+export async function appendArchiveLog(hash, name, entries, env = process.env) {
+  const safe = sanitizeHash(hash)
+  const list = (Array.isArray(entries) ? entries : [entries]).filter(Boolean)
+  if (!list.length) return
+  const file = join(archiveDir(safe, env), name)
+  let lines = []
+  try {
+    const raw = await readFile(file, 'utf8')
+    lines = raw.split('\n').filter(Boolean)
+  } catch {
+    lines = []
+  }
+  for (const entry of list) {
+    try {
+      lines.push(JSON.stringify(entry))
+    } catch {
+      // An unserialisable entry must never break translation.
+    }
+  }
+  if (lines.length > MAX_LOG_LINES) lines = lines.slice(-MAX_LOG_LINES)
+  await ensureDir(dirname(file))
+  await writeFile(file, `${lines.join('\n')}\n`, { mode: 0o600 })
+}
+
+export async function readArchiveLog(hash, name, env = process.env) {
+  try {
+    return await readFile(join(archiveDir(hash, env), name), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
 /**
  * Create or update an archive. PDF bytes are written on first create or when replacePdf is true.
  */
@@ -277,13 +321,24 @@ export async function deleteArchive(hash, env = process.env) {
 /**
  * Export archive to a zip Buffer using Node zlib (no system Python).
  * Includes document.pdf, translation.md, notes.json, chat.json, meta.json, pages.json.
+ * `options.extraEntries` appends pre-built entries (the `_debug/` layer); they are
+ * written verbatim and never affect the user-facing files above.
  */
-export async function exportArchiveZip(hash, env = process.env) {
+export async function exportArchiveZip(hash, env = process.env, options = {}) {
   const safe = sanitizeHash(hash)
   const bundle = await getArchiveBundle(safe, env)
   if (!bundle) throw new Error('not_found')
-  bundle.pages = omitBackMatterFromPages(bundle.pages, 'translation')
+  const extraEntries = (Array.isArray(options.extraEntries) ? options.extraEntries : [])
+    .filter((entry) => entry && typeof entry.name === 'string' && entry.name)
+  if (!options.debugOnly) bundle.pages = omitBackMatterFromPages(bundle.pages, 'translation')
   const dir = archiveDir(safe, env)
+
+  if (options.debugOnly) {
+    return {
+      fileName: `${(bundle.meta.fileName || 'document').replace(/\.pdf$/i, '')}-${safe.slice(0, 8)}-debug.zip`,
+      bytes: createZipBuffer(extraEntries),
+    }
+  }
 
   const pdf = await readFile(join(dir, 'document.pdf'))
   const metaJson = Buffer.from(`${JSON.stringify(bundle.meta, null, 2)}\n`, 'utf8')
@@ -333,6 +388,7 @@ export async function exportArchiveZip(hash, env = process.env) {
     { name: 'translation.md', data: translationMd },
     { name: 'notes.md', data: notesMd },
     { name: 'chat.md', data: chatMd },
+    ...extraEntries,
   ])
 
   return {
