@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-literature-translation",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Sidebar panel for translating local PDF literature into Chinese, with original-text marks, notes, document-scoped chat, and a per-hash archive library.",
   "type": "module",

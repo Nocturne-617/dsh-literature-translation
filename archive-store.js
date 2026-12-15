@@ -322,6 +322,7 @@ export async function exportArchiveZip(hash, env = process.env) {
     return parts.join('\n')
   }).join('\n')
   const notesMd = Buffer.from(`${notesMdText || '（无笔记）'}\n`, 'utf8')
+  const chatMd = Buffer.from(`${chatMarkdown(bundle.chat, bundle.notes)}\n`, 'utf8')
 
   const bytes = createZipBuffer([
     { name: 'document.pdf', data: pdf },
@@ -331,12 +332,66 @@ export async function exportArchiveZip(hash, env = process.env) {
     { name: 'chat.json', data: chatJson },
     { name: 'translation.md', data: translationMd },
     { name: 'notes.md', data: notesMd },
+    { name: 'chat.md', data: chatMd },
   ])
 
   return {
     fileName: `${(bundle.meta.fileName || 'document').replace(/\.pdf$/i, '')}-${safe.slice(0, 8)}.zip`,
     bytes,
   }
+}
+
+function formatChatStamp(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * Plain-text reading copy of the document chat. Note numbers match notes.md so a
+ * citation line can be looked up in that file.
+ */
+function chatMarkdown(messages, notes) {
+  const list = (Array.isArray(messages) ? messages : [])
+    .filter((msg) => msg && typeof msg.content === 'string' && msg.content.trim())
+  if (!list.length) return '（无对话记录）'
+
+  const noteRefs = new Map()
+  ;(Array.isArray(notes) ? notes : []).forEach((note, i) => {
+    if (note?.id) noteRefs.set(note.id, { index: i + 1, page: note.page })
+  })
+
+  const askCount = list.filter((msg) => msg.role !== 'assistant').length
+  const lines = [
+    '# 临时对话',
+    '',
+    `共 ${list.length} 条消息（提问 ${askCount} 条，回答 ${list.length - askCount} 条）。`,
+    '',
+  ]
+
+  list.forEach((msg, i) => {
+    const isAssistant = msg.role === 'assistant'
+    const stamp = formatChatStamp(msg.createdAt)
+    lines.push(`## ${i + 1}. ${isAssistant ? '回答' : '提问'}${stamp ? ` · ${stamp}` : ''}`)
+    lines.push('')
+    const cited = (Array.isArray(msg.citedNoteIds) ? msg.citedNoteIds : [])
+      .map((id) => noteRefs.get(id))
+      .filter(Boolean)
+    // Only the question carries the citation list; the answer already cites pages inline.
+    if (!isAssistant && cited.length) {
+      const desc = cited
+        .map((ref) => (ref.page != null ? `第 ${ref.index} 条（第 ${ref.page} 页）` : `第 ${ref.index} 条`))
+        .join('、')
+      lines.push(`引用笔记：${desc}`)
+      lines.push('')
+    }
+    lines.push(String(msg.content).trim())
+    lines.push('')
+  })
+
+  return lines.join('\n').trimEnd()
 }
 
 /** CRC-32 (ISO 3309 / ZIP) lookup table. */

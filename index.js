@@ -9,6 +9,7 @@
  * Routes (all under connection.fetch):
  * - POST /api/literature-translation/translate
  * - GET  /api/literature-translation/translate/job
+ * - POST /api/literature-translation/translate/cancel
  * - POST /api/literature-translation/chat
  * - GET  /api/literature-translation/archives
  * - GET  /api/literature-translation/archive
@@ -54,6 +55,7 @@ export const inject = ['llm', 'connection']
 
 export const TRANSLATE_PATH = '/api/literature-translation/translate'
 export const TRANSLATE_JOB_PATH = '/api/literature-translation/translate/job'
+export const TRANSLATE_CANCEL_PATH = '/api/literature-translation/translate/cancel'
 export const CHAT_PATH = '/api/literature-translation/chat'
 export const ARCHIVES_PATH = '/api/literature-translation/archives'
 export const ARCHIVE_PATH = '/api/literature-translation/archive'
@@ -98,6 +100,12 @@ const MAX_CHARS_PER_CALL = 12000
 /** In-memory translation jobs so clients can poll after disconnect/refresh. */
 const activeTranslationJobs = new Map()
 
+/**
+ * Cancel handles for running jobs, keyed by document hash. Kept apart from the job
+ * record so the status payload never carries an AbortController.
+ */
+const activeTranslationCancels = new Map()
+
 function setTranslationJob(hash, patch) {
   const key = String(hash || '').toLowerCase()
   if (!/^[a-f0-9]{64}$/.test(key)) return
@@ -139,6 +147,7 @@ export function apply(ctx) {
   const routes = [
     [TRANSLATE_PATH, ['POST'], 'buffered', (req) => handleTranslate(ctx, req)],
     [TRANSLATE_JOB_PATH, ['GET'], 'buffered', (req) => handleTranslateJob(req)],
+    [TRANSLATE_CANCEL_PATH, ['POST'], 'buffered', (req) => handleTranslateCancel(req)],
     [CHAT_PATH, ['POST'], 'buffered', (req) => handleChat(ctx, req)],
     [ARCHIVES_PATH, ['GET'], 'buffered', (req) => handleListArchives(req)],
     [ARCHIVE_PATH, ['GET'], 'buffered', (req) => handleGetArchive(req)],
@@ -216,6 +225,46 @@ async function handleTranslateJob(request) {
   }
 }
 
+/**
+ * Stop a running translation. Aborts the in-flight page call, keeps the pages already
+ * translated, and lets the streaming request report a `stopped` event to its client.
+ * @param {Request} request
+ */
+async function handleTranslateCancel(request) {
+  try {
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'method_not_allowed', message: '仅支持 POST' }, 405)
+    }
+    const body = await request.json().catch(() => null)
+    if (body === null || typeof body !== 'object') {
+      return jsonResponse({ error: 'invalid_json', message: '请求体必须是 JSON' }, 400)
+    }
+    const hash = String(body.hash || '').trim().toLowerCase()
+    if (!/^[a-f0-9]{64}$/.test(hash)) {
+      return jsonResponse({ error: 'invalid_hash', message: '缺少有效的文献哈希' }, 400)
+    }
+    const controller = activeTranslationCancels.get(hash)
+    const job = getTranslationJob(hash)
+    if (!controller || !job?.running) {
+      return jsonResponse({
+        ok: true,
+        cancelled: false,
+        running: Boolean(job?.running),
+        hash,
+        message: '当前没有正在进行的翻译',
+      })
+    }
+    setTranslationJob(hash, { message: '正在停止翻译…' })
+    controller.abort()
+    return jsonResponse({ ok: true, cancelled: true, hash })
+  } catch (error) {
+    return jsonResponse({
+      error: 'cancel_failed',
+      message: error instanceof Error ? error.message : String(error),
+    }, 500)
+  }
+}
+
 async function handleTranslate(ctx, request) {
   try {
     if (request.method !== 'POST') {
@@ -261,6 +310,12 @@ async function handleTranslate(ctx, request) {
         hash,
       }, 409)
     }
+
+    // Dedicated cancel handle for the "停止翻译" button. It is intentionally separate
+    // from request.signal: a client disconnect still lets the job finish and persist,
+    // while an explicit stop aborts the in-flight page right away.
+    const cancelController = new AbortController()
+    activeTranslationCancels.set(hash, cancelController)
 
     const encoder = new TextEncoder()
     let streamClosed = false
@@ -336,6 +391,7 @@ async function handleTranslate(ctx, request) {
           const backMatterState = { dropping: false }
           let incompleteFrom = null
           let stopReason = null
+          let userStopped = false
 
           const pageIsComplete = (row) => {
             if (!row) return false
@@ -474,6 +530,15 @@ async function handleTranslate(ctx, request) {
               continue
             }
 
+            // Explicit stop (toolbar button): keep what is already translated and leave
+            // the remaining pages for "继续翻译". Checked before each model call, so
+            // reused pages above still get copied into the new progress record.
+            if (cancelController.signal.aborted) {
+              userStopped = true
+              if (incompleteFrom == null) incompleteFrom = page.index
+              break
+            }
+
             try {
               // Intentionally omit request.signal so a client idle/disconnect does not
               // abort the in-flight page and throw away work. Between-page checks above
@@ -497,16 +562,27 @@ async function handleTranslate(ctx, request) {
                 extractPaperTitleFromTranslation(page1Translation),
               ].filter(Boolean)
 
-              const runOnce = () => translateText(ctx, {
-                provider,
-                model,
-                reasoningEffort,
-                text: sourceForTranslation,
-                pageIndex: page.index,
-                prevSourceTail,
-                prevTranslationTail,
-                signal: undefined,
-              })
+              const runOnce = async () => {
+                const text = await translateText(ctx, {
+                  provider,
+                  model,
+                  reasoningEffort,
+                  text: sourceForTranslation,
+                  pageIndex: page.index,
+                  prevSourceTail,
+                  prevTranslationTail,
+                  // Aborted by the stop button; a client disconnect no longer reaches here.
+                  signal: cancelController.signal,
+                })
+                // An aborted stream can also end "normally" with a partial page; never
+                // persist that as a finished translation.
+                if (cancelController.signal.aborted) {
+                  const err = new Error('aborted')
+                  err.name = 'AbortError'
+                  throw err
+                }
+                return text
+              }
               let translation = stripRepeatedFrontMatter(
                 omitAuthorsAndAffiliations(await runOnce()),
                 { pageIndex: page.index, paperTitle, paperTitles, sourceText: sourceForTranslation },
@@ -543,6 +619,13 @@ async function handleTranslate(ctx, request) {
               send({ type: 'page', page: row, pageCount: pages.length })
               await persistProgress(incompleteMarkerAfter(page.index))
             } catch (error) {
+              if (cancelController.signal.aborted || error?.name === 'AbortError') {
+                // Stopped by the user mid-page: leave this page for "继续翻译" and fall
+                // through to the stopped branch below so progress is persisted.
+                userStopped = true
+                if (incompleteFrom == null) incompleteFrom = page.index
+                break
+              }
               incompleteFrom = page.index
               const message = `第 ${page.index} 页翻译失败：${error instanceof Error ? error.message : String(error)}`
               const meta = await persistProgress(incompleteFrom)
@@ -561,6 +644,26 @@ async function handleTranslate(ctx, request) {
               close()
               return
             }
+          }
+
+          if (userStopped) {
+            const meta = await persistProgress(incompleteFrom)
+            const lastSaved = incompleteFrom == null ? 0 : incompleteFrom - 1
+            clearTranslationJob(hash)
+            send({
+              type: 'stopped',
+              error: 'stopped',
+              message: lastSaved > 0
+                ? `已停止翻译，已保存至第 ${lastSaved} 页`
+                : '已停止翻译，尚未译完任何页面',
+              pages: translated,
+              incompleteFrom,
+              hash,
+              archive: meta,
+              pageCount: pages.length,
+            })
+            close()
+            return
           }
 
           if (stopReason === 'disconnected') {
@@ -657,6 +760,9 @@ async function handleTranslate(ctx, request) {
           close()
         } finally {
           request.signal?.removeEventListener?.('abort', onAbort)
+          if (activeTranslationCancels.get(hash) === cancelController) {
+            activeTranslationCancels.delete(hash)
+          }
           const job = getTranslationJob(hash)
           if (job?.running) {
             // Ensure we never leave a stuck running flag after unexpected exits.

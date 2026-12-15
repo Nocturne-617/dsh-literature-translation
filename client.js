@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const NS = 'literatureTranslation';
     const TRANSLATE_ROUTE = 'api/literature-translation/translate';
     const TRANSLATE_JOB_ROUTE = 'api/literature-translation/translate/job';
+    const TRANSLATE_CANCEL_ROUTE = 'api/literature-translation/translate/cancel';
     const CHAT_ROUTE = 'api/literature-translation/chat';
     const LAST_DOC_HASH_KEY = 'dsh-literature-translation:last-doc-hash';
 
@@ -76,12 +77,17 @@ window.__ModuleLoader__.load({
       loadingModels: '正在加载模型列表…',
       noModels: '当前没有可用模型。请先在设置中配置模型服务商。',
       modelLoadError: '加载模型列表失败',
+      modelCatalogUnavailable: '当前 dsh 版本没有可用的模型目录接口，请升级 dsh 后重试',
       translating: '正在翻译…',
       progressParsing: '正在解析 PDF…',
       progressSaving: '正在保存档案…',
       progressPage: '正在翻译第 {n}/{total} 页',
       statusIncomplete: '译文未完成，从第 {n} 页起可继续',
+      statusStopped: '已停止翻译，可从第 {n} 页继续',
       continueTranslate: '继续翻译',
+      stopTranslate: '停止翻译',
+      stopping: '正在停止…',
+      stopNoJob: '当前没有正在进行的翻译',
       leftTitle: '原文 PDF',
       rightTitle: '中文译文',
       emptyLeft: '请选择一个 PDF 文件',
@@ -97,7 +103,25 @@ window.__ModuleLoader__.load({
       cancelled: '已取消',
       pickPdf: '请选择 PDF 文件',
       library: '文献库',
-      libraryEmpty: '暂无已保存文献',
+      libraryEmpty: '还没有保存的文献。用「选择文件」导入 PDF 后会自动建立档案。',
+      libraryRefresh: '刷新',
+      libraryLoading: '正在加载文献库…',
+      libraryCount: '共 {n} 篇',
+      librarySearch: '搜索文件名、模型或哈希',
+      libraryNoMatch: '没有匹配的文献',
+      libraryUntitled: '未命名文献',
+      libraryCurrent: '当前',
+      libraryPages: '第 {n} 页',
+      libraryNotes: '{n} 条笔记',
+      libraryUpdated: '更新于 {at}',
+      libraryTranslated: '已翻译',
+      libraryIncomplete: '未翻完',
+      libraryIncompleteFrom: '未翻完（自第 {n} 页）',
+      libraryUntranslated: '未翻译',
+      libraryDeleteHint: '删除后不可恢复',
+      libraryClose: '关闭',
+      delete: '删除',
+      confirmDeleteShort: '确认删除',
       openArchive: '打开',
       notesPanel: '笔记与对话',
       notesTitle: '笔记',
@@ -166,12 +190,17 @@ window.__ModuleLoader__.load({
       loadingModels: 'Loading models…',
       noModels: 'No models available. Configure a provider in Settings first.',
       modelLoadError: 'Failed to load models',
+      modelCatalogUnavailable: 'This dsh build exposes no model catalog API; upgrade dsh and retry',
       translating: 'Translating…',
       progressParsing: 'Parsing PDF…',
       progressSaving: 'Saving archive…',
       progressPage: 'Translating page {n}/{total}',
       statusIncomplete: 'Translation incomplete — can continue from page {n}',
+      statusStopped: 'Translation stopped — can continue from page {n}',
       continueTranslate: 'Continue translation',
+      stopTranslate: 'Stop translation',
+      stopping: 'Stopping…',
+      stopNoJob: 'No translation in progress',
       leftTitle: 'Original PDF',
       rightTitle: 'Chinese translation',
       emptyLeft: 'Choose a PDF file',
@@ -187,7 +216,25 @@ window.__ModuleLoader__.load({
       cancelled: 'Cancelled',
       pickPdf: 'Please choose a PDF file',
       library: 'Library',
-      libraryEmpty: 'No saved documents yet',
+      libraryEmpty: 'No saved documents yet. Import a PDF with “Choose file” to create an archive.',
+      libraryRefresh: 'Refresh',
+      libraryLoading: 'Loading library…',
+      libraryCount: '{n} documents',
+      librarySearch: 'Search file name, model or hash',
+      libraryNoMatch: 'No matching documents',
+      libraryUntitled: 'Untitled document',
+      libraryCurrent: 'Current',
+      libraryPages: 'Page {n}',
+      libraryNotes: '{n} notes',
+      libraryUpdated: 'Updated {at}',
+      libraryTranslated: 'Translated',
+      libraryIncomplete: 'Incomplete',
+      libraryIncompleteFrom: 'Incomplete (from page {n})',
+      libraryUntranslated: 'Not translated',
+      libraryDeleteHint: 'This cannot be undone',
+      libraryClose: 'Close',
+      delete: 'Delete',
+      confirmDeleteShort: 'Delete now',
       openArchive: 'Open',
       notesPanel: 'Notes & chat',
       notesTitle: 'Notes',
@@ -234,6 +281,15 @@ window.__ModuleLoader__.load({
       let s = dict[key] ?? zh[key] ?? key;
       if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
       return s;
+    }
+
+    /** Local time for the library list: YYYY-MM-DD HH:mm. */
+    function formatTime(value) {
+      const date = new Date(value);
+      if (!value || Number.isNaN(date.getTime())) return '';
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+        + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
     }
 
     // Toolbar chat-model preference (global, not per document). Stored in browser localStorage.
@@ -729,12 +785,26 @@ window.__ModuleLoader__.load({
 .lit-page[data-cite-flash=true],.lit-pdf-page[data-cite-flash=true]{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
 .lit-md-cite-mark{background:rgba(64,158,255,.28);border-radius:2px;outline:1px solid var(--dsw-alias-state-business-primary)}
 .lit-mark-bar{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px dashed var(--dsw-alias-border-l3);border-radius:8px;margin-bottom:8px;background:var(--dsw-alias-bg-base)}
-.lit-lib{position:relative}
-.lit-lib-menu{position:absolute;z-index:20;top:110%;left:0;min-width:280px;max-width:360px;max-height:320px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px rgba(0,0,0,.18);padding:6px}
-.lit-lib-item{display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:6px;cursor:pointer}
-.lit-lib-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.lit-lib-title{font-size:13px;font-weight:600}
-.lit-lib-sub{font-size:11px;color:var(--dsw-alias-label-caption)}
+.lit-modal{position:fixed;inset:0;background:rgba(0,0,0,.42);display:flex;align-items:center;justify-content:center;z-index:60;padding:24px}
+.lit-modal-card{width:min(760px,100%);max-height:82vh;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,.28)}
+.lit-modal-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1)}
+.lit-modal-head-title{display:flex;align-items:baseline;gap:8px;font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary);min-width:0}
+.lit-modal-body{padding:12px 16px;overflow:auto;display:flex;flex-direction:column;gap:10px}
+.lit-modal-search .lit-input{width:100%}
+.lit-modal-empty{padding:24px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:13px}
+.lit-archive-row{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;padding:10px 12px;background:var(--dsw-alias-bg-layer-1)}
+.lit-archive-row[data-current=true]{border-color:var(--dsw-alias-state-business-primary)}
+.lit-archive-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;cursor:pointer}
+.lit-archive-main:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px;border-radius:6px}
+.lit-archive-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;word-break:break-word}
+.lit-archive-meta{font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.lit-archive-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.lit-archive-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center;flex-shrink:0;max-width:56%}
+.lit-archive-confirm{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.lit-badge{font-size:11px;padding:1px 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-weight:500;flex-shrink:0}
+.lit-badge-warn{background:rgba(196,122,44,.16);color:var(--dsw-alias-state-warn-primary,#c47a2c)}
+.lit-warn{color:var(--dsw-alias-state-warn-primary);font-size:12px}
+.lit-btn-sm{padding:3px 8px;font-size:12px}
 @media (max-width:1100px){
   .lit-main{flex-direction:column}
   .lit-side{width:100%;max-width:none;min-width:0;border-left:none;border-top:1px solid var(--dsw-alias-border-l2);max-height:42%}
@@ -1182,6 +1252,7 @@ window.__ModuleLoader__.load({
       const pdfjsRef = useRef(null);
       const renderGenRef = useRef(0);
       const scrollAnchorRef = useRef(null);
+      const dataRef = useRef(data);
       const notesRef = useRef(notes);
       const syncVisibleTimerRef = useRef(null);
       const renderingPagesRef = useRef(new Set());
@@ -1255,7 +1326,15 @@ window.__ModuleLoader__.load({
 
         const scroller = leftRef?.current;
         const hostExisting = hostRef.current;
-        if (scroller && hostExisting && hostExisting.querySelector('.lit-pdf-page')) {
+        // A different file must not inherit the previous document's scroll position:
+        // the pages still in the host belong to the old document, so both the anchor
+        // and the scroll offset have to be dropped before the new pages are built.
+        const docChanged = dataRef.current !== data;
+        dataRef.current = data;
+        if (docChanged) {
+          scrollAnchorRef.current = null;
+          if (scroller) scroller.scrollTop = 0;
+        } else if (scroller && hostExisting && hostExisting.querySelector('.lit-pdf-page')) {
           const mid = scroller.scrollTop + scroller.clientHeight * 0.3;
           let anchor = null;
           for (const pageEl of hostExisting.querySelectorAll('.lit-pdf-page')) {
@@ -1629,6 +1708,22 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    /**
+     * First page that still needs translation. Pages are the authoritative signal:
+     * archives written before meta.translationIncompleteFrom existed, or whose empty
+     * pages were stored as complete, still contain gaps that must be surfaced.
+     */
+    function resolveIncompleteFrom(metaPageCount, pages, metaIncompleteFrom) {
+      const count = Number(metaPageCount) > 0
+        ? Number(metaPageCount)
+        : (Array.isArray(pages) ? pages.length : 0);
+      const fromPages = findIncompleteFrom(pages, count);
+      if (fromPages != null) return fromPages;
+      const fromMeta = Number(metaIncompleteFrom);
+      if (Number.isFinite(fromMeta) && fromMeta > 0) return fromMeta;
+      return null;
+    }
+
     function upsertPageList(list, page) {
       const next = Array.isArray(list) ? [...list] : [];
       const idx = next.findIndex(p => Number(p.index) === Number(page.index));
@@ -1638,7 +1733,36 @@ window.__ModuleLoader__.load({
       return next;
     }
 
-    function LiteratureTranslationPage({ remote, t }) {
+    /**
+     * Read the model catalog through whichever API the running dsh exposes.
+     *
+     * `remote.models` only exists where the settings-controller client namespace is
+     * composed; older builds keep the catalog on `remote.session.modelCatalog()`.
+     * Neither namespace may be reached through a hard `inject` entry — dsh waits for
+     * every declared service forever, so the panel would never activate on builds
+     * without `remote.models` (boot reports "pending (waiting for service: remote.models)").
+     *
+     * @param remote - the injected `remote` service.
+     * @param modelsApi - resolver for the optional `remote.models` namespace, may return undefined.
+     * @param unavailableMessage - message used when the build exposes neither API.
+     * @returns the catalog response, shaped `{ ok, value, error }`.
+     */
+    async function requestModelCatalog(remote, modelsApi, unavailableMessage) {
+      let models;
+      try {
+        models = typeof modelsApi === 'function' ? modelsApi() : undefined;
+      } catch { /* optional namespace absent in this build */ }
+      if (!models) {
+        try { models = remote && remote.models; } catch { models = undefined; }
+      }
+      if (models && typeof models.catalog === 'function') return models.catalog();
+      let legacy;
+      try { legacy = remote && remote.session; } catch { legacy = undefined; }
+      if (legacy && typeof legacy.modelCatalog === 'function') return legacy.modelCatalog();
+      throw new Error(unavailableMessage);
+    }
+
+    function LiteratureTranslationPage({ remote, modelsApi, t }) {
       useStyles();
       const fileInputRef = useRef(null);
       const leftRef = useRef(null);
@@ -1674,6 +1798,9 @@ window.__ModuleLoader__.load({
         typeof sessionSnap?.pdfScale === 'number' ? clampPdfScale(sessionSnap.pdfScale) : DEFAULT_PDF_SCALE
       ));
       const [busy, setBusy] = useState(() => Boolean(sessionSnap?.busy));
+      // "Stopped by the button": the stop control turns into 继续翻译 until resumed.
+      const [stoppedTranslate, setStoppedTranslate] = useState(false);
+      const [stopping, setStopping] = useState(false);
       const [chatBusy, setChatBusy] = useState(false);
       const [status, setStatus] = useState(() => (
         sessionSnap?.status && typeof sessionSnap.status === 'object'
@@ -1690,6 +1817,12 @@ window.__ModuleLoader__.load({
       const [sideOpen, setSideOpen] = useState(true);
       const [libraryOpen, setLibraryOpen] = useState(false);
       const [libraryItems, setLibraryItems] = useState([]);
+      const [libraryLoading, setLibraryLoading] = useState(false);
+      const [libraryError, setLibraryError] = useState(null);
+      const [libraryQuery, setLibraryQuery] = useState('');
+      // Row-level busy flag: 'open:<hash>' | 'export:<hash>' | 'delete:<hash>'.
+      const [libraryBusy, setLibraryBusy] = useState(null);
+      const [libraryConfirmDelete, setLibraryConfirmDelete] = useState(null);
       const [pendingMark, setPendingMark] = useState(null);
       const [markComment, setMarkComment] = useState('');
       const [freeNote, setFreeNote] = useState('');
@@ -1743,6 +1876,15 @@ window.__ModuleLoader__.load({
         if (typeof snap.pdfScale === 'number') setPdfScale(clampPdfScale(snap.pdfScale));
       }), []);
 
+      // Switching documents (or restoring one) always starts at page 1 in both panes,
+      // instead of keeping the scroll offset of the file that was open before.
+      useEffect(() => {
+        if (leftRef.current) leftRef.current.scrollTop = 0;
+        if (rightRef.current) rightRef.current.scrollTop = 0;
+        setStoppedTranslate(false);
+        setStopping(false);
+      }, [docHash]);
+
       const canTranslate = Boolean(pdfBase64 && selected && !busy);
       const incompleteFrom = useMemo(() => findIncompleteFrom(pages, docPageCount), [pages, docPageCount]);
       const hasIncompleteTranslation = incompleteFrom != null;
@@ -1751,11 +1893,7 @@ window.__ModuleLoader__.load({
         setModelsStatus('loading');
         setModelsError(null);
         try {
-          // dsh >= 0.2.3-alpha.3 moved the model catalog to the models Remote namespace
-          // (remote.models.catalog()); older dsh exposed remote.session.modelCatalog().
-          const result = remote.models && typeof remote.models.catalog === 'function'
-            ? await remote.models.catalog()
-            : await remote.session.modelCatalog();
+          const result = await requestModelCatalog(remote, modelsApi, t('modelCatalogUnavailable'));
           if (!result.ok) throw new Error(`${result.error?.code || 'error'}: ${result.error?.message || t('modelLoadError')}`);
           const catalog = result.value;
           const options = [];
@@ -1788,7 +1926,7 @@ window.__ModuleLoader__.load({
           setModelsStatus('error');
           setModelsError(error instanceof Error ? error.message : String(error));
         }
-      }, [remote, t]);
+      }, [remote, modelsApi, t]);
 
       useEffect(() => { void loadModels(); }, [loadModels]);
 
@@ -1798,6 +1936,9 @@ window.__ModuleLoader__.load({
           // Keep failure reasons visible; do not overwrite with ready/done text.
           if (prev.tone === 'error') return prev;
           const incomplete = findIncompleteFrom(pages, docPageCount);
+          if (stoppedTranslate) {
+            return { tone: 'warn', text: t('statusStopped', { n: incomplete != null ? incomplete : 1 }) };
+          }
           if (pages && incomplete != null) {
             return { tone: 'warn', text: t('statusIncomplete', { n: incomplete }) };
           }
@@ -1805,7 +1946,7 @@ window.__ModuleLoader__.load({
           if (pdfBase64 && selected) return { tone: 'muted', text: t('statusReady') };
           return { tone: 'warn', text: t('statusNeedBoth') };
         });
-      }, [pdfBase64, selected, pages, docPageCount, busy, t]);
+      }, [pdfBase64, selected, pages, docPageCount, busy, stoppedTranslate, t]);
 
       const resetWorkspace = useCallback(() => {
         setFileName('');
@@ -1823,6 +1964,8 @@ window.__ModuleLoader__.load({
         setJumpRequest(null);
         setPdfScale(DEFAULT_PDF_SCALE);
         setBusy(false);
+        setStoppedTranslate(false);
+        setStopping(false);
         setProgressText('');
         setStatus({ tone: 'warn', text: t('statusNeedBoth') });
         workspaceSession.update({
@@ -1843,14 +1986,34 @@ window.__ModuleLoader__.load({
       }, [t]);
 
       const refreshLibrary = useCallback(async () => {
+        setLibraryLoading(true);
+        setLibraryError(null);
         try {
           const res = await fetch(ARCHIVES_ROUTE, { credentials: 'include' });
           const data = await res.json().catch(() => ({}));
-          if (res.ok && data.ok) setLibraryItems(data.items || []);
-        } catch { /* ignore */ }
+          if (!res.ok || data.ok !== true) throw new Error(data.message || `list ${res.status}`);
+          setLibraryItems(Array.isArray(data.items) ? data.items : []);
+        } catch (error) {
+          setLibraryItems([]);
+          setLibraryError(error instanceof Error ? error.message : String(error));
+        } finally {
+          setLibraryLoading(false);
+        }
       }, []);
 
       useEffect(() => { void refreshLibrary(); }, [refreshLibrary]);
+
+      // Esc closes the library dialog; the panel keeps its state underneath.
+      useEffect(() => {
+        if (!libraryOpen) return undefined;
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return;
+          setLibraryOpen(false);
+          setLibraryConfirmDelete(null);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [libraryOpen]);
 
       // After a full refresh, reopen the last document from the archive; poll job if still running.
       useEffect(() => {
@@ -1899,8 +2062,13 @@ window.__ModuleLoader__.load({
             } catch { /* ignore */ }
 
             if (!jobRunning) {
-              if (metaData.meta?.translationIncompleteFrom != null) {
-                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+              const restoredIncompleteFrom = resolveIncompleteFrom(
+                metaData.meta?.pageCount,
+                metaData.pages,
+                metaData.meta?.translationIncompleteFrom,
+              );
+              if (restoredIncompleteFrom != null) {
+                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: restoredIncompleteFrom }) });
               } else if (Array.isArray(metaData.pages) && metaData.pages.some((p) => p && (p.translation || '').trim())) {
                 setStatus({ tone: 'success', text: t('restored') });
               } else {
@@ -2096,8 +2264,13 @@ window.__ModuleLoader__.load({
               setPendingMark(null);
               setCitedIds([]);
               setPdfScale(DEFAULT_PDF_SCALE);
-              if (data.meta?.translationIncompleteFrom != null) {
-                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: data.meta.translationIncompleteFrom }) });
+              const restoredIncompleteFrom = resolveIncompleteFrom(
+                data.meta?.pageCount,
+                data.pages,
+                data.meta?.translationIncompleteFrom,
+              );
+              if (restoredIncompleteFrom != null) {
+                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: restoredIncompleteFrom }) });
               } else {
                 setStatus({ tone: 'success', text: t('restored') });
               }
@@ -2148,9 +2321,12 @@ window.__ModuleLoader__.load({
       }, [openBytes, t, flushSave]);
 
       const openFromLibrary = useCallback(async (item) => {
-        setLibraryOpen(false);
-        await flushSave();
+        if (!item?.hash || libraryBusy) return;
+        setLibraryBusy('open:' + item.hash);
+        setLibraryError(null);
         try {
+          // The current document may hold unsaved notes; persist before switching.
+          await flushSave();
           const metaRes = await fetch(`${ARCHIVE_ROUTE}?hash=${encodeURIComponent(item.hash)}`, { credentials: 'include' });
           const metaData = await metaRes.json().catch(() => ({}));
           if (!metaRes.ok || !metaData.ok) throw new Error(metaData.message || 'open failed');
@@ -2170,15 +2346,83 @@ window.__ModuleLoader__.load({
           setPendingMark(null);
           setCitedIds([]);
           setPdfScale(DEFAULT_PDF_SCALE);
-          if (metaData.meta?.translationIncompleteFrom != null) {
-            setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+          const restoredIncompleteFrom = resolveIncompleteFrom(
+            metaData.meta?.pageCount,
+            metaData.pages,
+            metaData.meta?.translationIncompleteFrom,
+          );
+          if (restoredIncompleteFrom != null) {
+            setStatus({ tone: 'warn', text: t('statusIncomplete', { n: restoredIncompleteFrom }) });
           } else {
             setStatus({ tone: 'success', text: t('restored') });
           }
+          setLibraryOpen(false);
+          setLibraryConfirmDelete(null);
         } catch (err) {
-          setStatus({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
+          setLibraryError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setLibraryBusy(null);
         }
-      }, [t, flushSave]);
+      }, [t, flushSave, libraryBusy]);
+
+      // Export / delete straight from the library list, without switching documents.
+      const exportArchiveItem = useCallback(async (item) => {
+        if (!item?.hash || libraryBusy) return;
+        setLibraryBusy('export:' + item.hash);
+        setLibraryError(null);
+        try {
+          // The open document may hold unsaved notes; flush it before zipping.
+          if (item.hash === docHash) await flushSave();
+          const res = await fetch(ARCHIVE_EXPORT_ROUTE, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ hash: item.hash }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.message || `export ${res.status}`);
+          }
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${(item.fileName || 'document').replace(/\.pdf$/i, '')}-${String(item.hash).slice(0, 8)}.zip`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          setLibraryError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setLibraryBusy(null);
+        }
+      }, [docHash, flushSave, libraryBusy]);
+
+      const deleteArchiveItem = useCallback(async (item) => {
+        if (!item?.hash || libraryBusy) return;
+        setLibraryBusy('delete:' + item.hash);
+        setLibraryError(null);
+        try {
+          const res = await fetch(ARCHIVE_DELETE_ROUTE, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ hash: item.hash }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok !== true) throw new Error(data.message || 'delete failed');
+          setLibraryConfirmDelete(null);
+          const wasCurrent = item.hash === docHash;
+          if (wasCurrent) resetWorkspace();
+          await refreshLibrary();
+          if (!wasCurrent) setStatus({ tone: 'success', text: t('deleted') });
+        } catch (err) {
+          setLibraryError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setLibraryBusy(null);
+        }
+      }, [docHash, libraryBusy, resetWorkspace, refreshLibrary, t]);
 
       const onTranslate = useCallback(async () => {
         if (!canTranslate || !selected || !pdfBase64 || !docHash) return;
@@ -2186,6 +2430,7 @@ window.__ModuleLoader__.load({
         const ac = new AbortController();
         abortRef.current = ac;
         translateStreamActiveRef.current = true;
+        setStoppedTranslate(false);
         setBusy(true);
         setProgressText(t('progressParsing'));
         setStatus({ tone: 'muted', text: t('progressParsing') });
@@ -2292,6 +2537,7 @@ window.__ModuleLoader__.load({
             }
             if (ev.type === 'done') {
               sawTerminal = true;
+              setStoppedTranslate(false);
               skipNextSaveRef.current = true;
               latestPages = Array.isArray(ev.pages) ? ev.pages : latestPages;
               if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
@@ -2305,6 +2551,28 @@ window.__ModuleLoader__.load({
                 pages: latestPages,
                 status: { tone: 'success', text: t('statusDone') },
                 docPageCount: typeof ev.pageCount === 'number' ? ev.pageCount : latestPages.length || null,
+                docHash,
+              });
+              void refreshLibrary();
+              return;
+            }
+            if (ev.type === 'stopped') {
+              sawTerminal = true;
+              setStoppedTranslate(true);
+              setStopping(false);
+              if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
+              if (Array.isArray(ev.pages) && ev.pages.length) {
+                skipNextSaveRef.current = true;
+                latestPages = ev.pages;
+                setPages(latestPages);
+              }
+              setProgressText('');
+              // Status text comes from the status effect (stoppedTranslate), so the
+              // "已停止翻译，可从第 n 页继续" wording survives later re-renders.
+              workspaceSession.update({
+                busy: false,
+                progressText: '',
+                pages: latestPages,
                 docHash,
               });
               void refreshLibrary();
@@ -2408,6 +2676,35 @@ window.__ModuleLoader__.load({
           }
         }
       }, [canTranslate, selected, pdfBase64, fileName, docHash, t, refreshLibrary, translationEffort, pages]);
+
+      // Stops the running job on the Host: the in-flight page call is aborted, pages
+      // already finished stay saved, and the stream answers with a `stopped` event.
+      const stopTranslation = useCallback(async () => {
+        if (!docHash || stopping || !busy) return;
+        setStopping(true);
+        setStatus({ tone: 'muted', text: t('stopping') });
+        try {
+          const res = await fetch(TRANSLATE_CANCEL_ROUTE, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ hash: docHash }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok !== true) throw new Error(data.message || `stop ${res.status}`);
+          if (data.cancelled === false) {
+            setStopping(false);
+            setStatus({ tone: 'warn', text: t('stopNoJob') });
+            return;
+          }
+          // Safety net: never leave the button stuck on "正在停止…" if the
+          // stopped event does not reach us (e.g. the stream died first).
+          window.setTimeout(() => setStopping(false), 15000);
+        } catch (err) {
+          setStopping(false);
+          setStatus({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
+        }
+      }, [docHash, busy, stopping, t]);
 
       const translationExcerptFor = useCallback((page, excerpt) => {
         if (!pages || !page) return '';
@@ -2706,30 +3003,17 @@ window.__ModuleLoader__.load({
             }, t('chooseFile')),
             h('span', { className: 'lit-file-name' }, fileName || t('noFile')),
           ),
-          h('div', { className: 'lit-group lit-lib' },
+          h('div', { className: 'lit-group' },
             h('button', {
               type: 'button', className: 'lit-toggle',
-              'aria-pressed': libraryOpen ? 'true' : 'false',
+              'aria-haspopup': 'dialog',
+              'aria-expanded': libraryOpen ? 'true' : 'false',
               onClick: () => {
-                setLibraryOpen(v => !v);
+                setLibraryConfirmDelete(null);
+                setLibraryOpen(true);
                 void refreshLibrary();
               },
             }, t('library')),
-            libraryOpen && h('div', { className: 'lit-lib-menu', role: 'menu' },
-              libraryItems.length === 0
-                ? h('div', { className: 'lit-lib-sub', style: { padding: 8 } }, t('libraryEmpty'))
-                : libraryItems.map(item => h('div', {
-                  key: item.hash,
-                  className: 'lit-lib-item',
-                  role: 'menuitem',
-                  onClick: () => void openFromLibrary(item),
-                },
-                  h('div', { className: 'lit-lib-title' }, item.fileName || item.hash.slice(0, 12)),
-                  h('div', { className: 'lit-lib-sub' },
-                    `${(item.updatedAt || '').replace('T', ' ').slice(0, 19)} · ${item.hasTranslation ? '译文' : '无译文'} · 笔记 ${item.noteCount || 0}`,
-                  ),
-                )),
-            ),
           ),
           h('div', { className: 'lit-group' },
             h('label', { className: 'lit-file-name', htmlFor: 'lit-model-select' }, t('translationModel')),
@@ -2860,12 +3144,26 @@ window.__ModuleLoader__.load({
             }, t('refreshModels')),
           ),
           h('div', { className: 'lit-group' },
-            h('button', {
+            // Once the user stops the job, the stop control below takes over 「继续翻译」,
+            // so the primary button steps aside instead of showing the same action twice.
+            !stoppedTranslate && h('button', {
               type: 'button',
               className: 'lit-btn lit-btn-primary',
               disabled: !canTranslate,
               onClick: () => void onTranslate(),
             }, busy ? (progressText || t('translating')) : (hasIncompleteTranslation ? t('continueTranslate') : t('startTranslate'))),
+            h('button', {
+              type: 'button',
+              className: 'lit-btn',
+              disabled: stopping || (!busy && !stoppedTranslate) || (stoppedTranslate && !canTranslate),
+              title: stoppedTranslate ? t('statusStopped', { n: (incompleteFrom != null ? incompleteFrom : 1) }) : undefined,
+              onClick: () => {
+                if (busy) void stopTranslation();
+                else if (stoppedTranslate) void onTranslate();
+              },
+            }, stopping
+              ? t('stopping')
+              : (busy ? t('stopTranslate') : (stoppedTranslate ? t('continueTranslate') : t('stopTranslate')))),
             h('button', {
               type: 'button',
               className: 'lit-toggle',
@@ -3031,7 +3329,10 @@ window.__ModuleLoader__.load({
               h('div', { className: 'lit-side-b' },
                 h('div', { className: 'lit-chat-log' },
                   chat.map(msg => {
-                    const pageCount = pages?.length || null;
+                    // Citations are valid up to the document's page count, not up to the
+                    // number of pages translated so far: while translation is incomplete a
+                    // reference to a later page must still be clickable.
+                    const pageCount = Number(docPageCount) > 0 ? Number(docPageCount) : (pages?.length || null);
                     const isAssistant = msg.role === 'assistant';
                     const segments = isAssistant
                       ? parseChatCitationSegments(msg.content, pageCount)
@@ -3081,12 +3382,147 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+        // Library dialog: fixed overlay above the panel, closed by Esc / backdrop.
+        libraryOpen && h('div', {
+          className: 'lit-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': t('library'),
+          onClick: () => { setLibraryOpen(false); setLibraryConfirmDelete(null); },
+        },
+          h('div', { className: 'lit-modal-card', onClick: (event) => event.stopPropagation() },
+            h('div', { className: 'lit-modal-head' },
+              h('div', { className: 'lit-modal-head-title' },
+                h('span', null, t('library')),
+                h('span', { className: 'lit-hint' }, t('libraryCount', { n: libraryItems.length })),
+              ),
+              h('div', { className: 'lit-group' },
+                h('button', {
+                  type: 'button', className: 'lit-btn lit-btn-sm', disabled: libraryLoading,
+                  onClick: () => void refreshLibrary(),
+                }, libraryLoading ? t('libraryLoading') : t('libraryRefresh')),
+                h('button', {
+                  type: 'button', className: 'lit-btn lit-btn-sm',
+                  onClick: () => { setLibraryOpen(false); setLibraryConfirmDelete(null); },
+                }, t('libraryClose')),
+              ),
+            ),
+            h('div', { className: 'lit-modal-body' },
+              libraryItems.length > 1 && h('div', { className: 'lit-modal-search' },
+                h('input', {
+                  className: 'lit-input',
+                  type: 'search',
+                  placeholder: t('librarySearch'),
+                  value: libraryQuery,
+                  onChange: (event) => setLibraryQuery(event.target.value),
+                }),
+              ),
+              libraryError && h('div', { className: 'lit-warn' }, libraryError),
+              (() => {
+                const query = libraryQuery.trim().toLowerCase();
+                const visible = query
+                  ? libraryItems.filter((item) => [item.fileName, item.provider, item.model, item.hash]
+                    .filter(Boolean).join(' ').toLowerCase().includes(query))
+                  : libraryItems;
+                if (!visible.length) {
+                  return h('div', { className: 'lit-modal-empty' },
+                    libraryLoading ? t('libraryLoading') : (query ? t('libraryNoMatch') : t('libraryEmpty')));
+                }
+                return visible.map((item) => {
+                  const isCurrent = item.hash === docHash;
+                  const rowBusy = Boolean(libraryBusy);
+                  const translating = item.hasTranslation && item.translationIncompleteFrom == null;
+                  return h('div', {
+                    key: item.hash,
+                    className: 'lit-archive-row',
+                    'data-current': isCurrent ? 'true' : 'false',
+                  },
+                    h('div', {
+                      className: 'lit-archive-main',
+                      role: 'button',
+                      tabIndex: 0,
+                      title: t('openArchive'),
+                      onClick: () => void openFromLibrary(item),
+                      onKeyDown: (event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        void openFromLibrary(item);
+                      },
+                    },
+                      h('div', { className: 'lit-archive-title' },
+                        h('span', { className: 'lit-archive-name' }, item.fileName || t('libraryUntitled')),
+                        isCurrent && h('span', { className: 'lit-badge' }, t('libraryCurrent')),
+                        !item.hasTranslation && h('span', { className: 'lit-badge' }, t('libraryUntranslated')),
+                        item.hasTranslation && item.translationIncompleteFrom != null
+                          && h('span', { className: 'lit-badge lit-badge-warn' }, t('libraryIncompleteFrom', { n: item.translationIncompleteFrom })),
+                        translating && h('span', { className: 'lit-badge' }, t('libraryTranslated')),
+                      ),
+                      h('div', { className: 'lit-archive-meta' }, [
+                        item.pageCount ? t('libraryPages', { n: item.pageCount }) : '',
+                        item.noteCount ? t('libraryNotes', { n: item.noteCount }) : '',
+                        item.model || '',
+                        item.updatedAt ? t('libraryUpdated', { at: formatTime(item.updatedAt) }) : '',
+                      ].filter(Boolean).join(' · ')),
+                    ),
+                    h('div', { className: 'lit-archive-actions' },
+                      libraryConfirmDelete === item.hash
+                        ? h('div', { className: 'lit-archive-confirm' },
+                            h('span', { className: 'lit-warn' }, t('libraryDeleteHint')),
+                            h('button', {
+                              type: 'button', className: 'lit-btn lit-btn-sm lit-btn-danger',
+                              disabled: libraryBusy === 'delete:' + item.hash,
+                              onClick: () => void deleteArchiveItem(item),
+                            }, t('confirmDeleteShort')),
+                            h('button', {
+                              type: 'button', className: 'lit-btn lit-btn-sm',
+                              onClick: () => setLibraryConfirmDelete(null),
+                            }, t('cancel')),
+                          )
+                        : h('div', { className: 'lit-archive-confirm' },
+                            h('button', {
+                              type: 'button', className: 'lit-btn lit-btn-sm',
+                              disabled: rowBusy,
+                              onClick: () => void openFromLibrary(item),
+                            }, libraryBusy === 'open:' + item.hash ? t('libraryLoading') : t('openArchive')),
+                            h('button', {
+                              type: 'button', className: 'lit-btn lit-btn-sm',
+                              disabled: rowBusy,
+                              onClick: () => void exportArchiveItem(item),
+                            }, t('exportArchive')),
+                            h('button', {
+                              type: 'button', className: 'lit-btn lit-btn-sm',
+                              disabled: rowBusy,
+                              onClick: () => { setLibraryConfirmDelete(item.hash); setLibraryError(null); },
+                            }, t('delete')),
+                          ),
+                    ),
+                  );
+                });
+              })(),
+            ),
+          ),
+        ),
       );
     }
 
     return {
-      inject: ['slots', 'locale', 'layout', 'remote', 'remote.session', 'remote.models'],
+      // `remote.models` is deliberately NOT declared here: it only exists on builds
+      // that compose the settings-controller client namespace (>= 0.2.3-alpha.3).
+      // A declared-but-absent service leaves this entry pending forever, which shows
+      // up as "pending (waiting for service: remote.models)" and hides the panel.
+      // The namespace is resolved at call time instead, with the legacy
+      // `remote.session.modelCatalog()` as fallback.
+      inject: ['slots', 'locale', 'layout', 'remote', 'remote.session'],
       apply(ctx) {
+        // Optional lookup: `ctx.get` never waits for the service, so a build without
+        // models simply yields undefined and the catalog request falls back.
+        const modelsApi = () => {
+          try {
+            const value = typeof ctx.get === 'function' ? ctx.get('remote.models') : undefined;
+            if (value) return value;
+          } catch { /* not provided by this composition */ }
+          try { return ctx.remote && ctx.remote.models; } catch { return undefined; }
+        };
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'literature-translation: dictionaries');
         const bind = ctx.locale.bind(NS);
 
@@ -3108,7 +3544,7 @@ window.__ModuleLoader__.load({
                 return s;
               }
             : translate;
-          return h(LiteratureTranslationPage, { remote: props.remote || ctx.remote, t: tFn });
+          return h(LiteratureTranslationPage, { remote: props.remote || ctx.remote, modelsApi, t: tFn });
         })), 'literature-translation: main panel');
 
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
