@@ -17,8 +17,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
-import { spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { deflateRawSync } from 'node:zlib'
 
 const ROOT_DIR_NAME = 'literature-translation'
 const ARCHIVES_DIR = 'archives'
@@ -276,7 +275,7 @@ export async function deleteArchive(hash, env = process.env) {
 }
 
 /**
- * Export archive to a zip Buffer via python3 zipfile (stdlib).
+ * Export archive to a zip Buffer using Node zlib (no system Python).
  * Includes document.pdf, translation.md, notes.json, chat.json, meta.json, pages.json.
  */
 export async function exportArchiveZip(hash, env = process.env) {
@@ -285,85 +284,168 @@ export async function exportArchiveZip(hash, env = process.env) {
   if (!bundle) throw new Error('not_found')
   bundle.pages = omitBackMatterFromPages(bundle.pages, 'translation')
   const dir = archiveDir(safe, env)
-  const staging = join(tmpdir(), `lit-export-${safe.slice(0, 12)}-${randomUUID()}`)
-  await ensureDir(staging)
 
-  try {
-    const pdf = await readFile(join(dir, 'document.pdf'))
-    await writeFile(join(staging, 'document.pdf'), pdf)
-    await writeFile(join(staging, 'meta.json'), `${JSON.stringify(bundle.meta, null, 2)}\n`)
-    await writeFile(join(staging, 'pages.json'), `${JSON.stringify({ version: 1, pages: bundle.pages }, null, 2)}\n`)
-    await writeFile(join(staging, 'notes.json'), `${JSON.stringify({ version: 1, notes: bundle.notes }, null, 2)}\n`)
-    await writeFile(join(staging, 'chat.json'), `${JSON.stringify({ version: 1, messages: bundle.chat }, null, 2)}\n`)
+  const pdf = await readFile(join(dir, 'document.pdf'))
+  const metaJson = Buffer.from(`${JSON.stringify(bundle.meta, null, 2)}\n`, 'utf8')
+  const pagesJson = Buffer.from(`${JSON.stringify({ version: 1, pages: bundle.pages }, null, 2)}\n`, 'utf8')
+  const notesJson = Buffer.from(`${JSON.stringify({ version: 1, notes: bundle.notes }, null, 2)}\n`, 'utf8')
+  const chatJson = Buffer.from(`${JSON.stringify({ version: 1, messages: bundle.chat }, null, 2)}\n`, 'utf8')
 
-    const translationLines = []
-    for (const page of bundle.pages) {
-      translationLines.push(`## 第 ${page.index} 页`)
-      translationLines.push('')
-      translationLines.push(page.skipped ? '（本页无文本，已跳过）' : (page.translation || ''))
-      translationLines.push('')
+  const translationLines = []
+  for (const page of bundle.pages) {
+    translationLines.push(`## 第 ${page.index} 页`)
+    translationLines.push('')
+    let body = page.translation || ''
+    if (!(body || '').trim()) {
+      if (page.skipped || page.emptyReason === 'no_source') body = '（本页无文本，已跳过）'
+      else if (page.emptyReason === 'back_matter') body = '（本页为文末无关内容，已省略）'
+      else body = '（本页译文为空，可继续翻译重试）'
     }
-    await writeFile(join(staging, 'translation.md'), `${translationLines.join('\n')}\n`)
+    translationLines.push(body)
+    translationLines.push('')
+  }
+  const translationMd = Buffer.from(`${translationLines.join('\n')}\n`, 'utf8')
 
-    const notesMd = bundle.notes.map((note, i) => {
-      const head = note.type === 'highlight'
-        ? `### ${i + 1}. 划词标记（第 ${note.page ?? '?'} 页）`
-        : `### ${i + 1}. 自由笔记${note.page != null ? `（第 ${note.page} 页）` : ''}`
-      const parts = [head, '']
-      if (note.excerpt) {
-        parts.push('> ' + String(note.excerpt).replace(/\n/g, '\n> '))
-        parts.push('')
-      }
-      if (note.comment) {
-        parts.push(String(note.comment))
-        parts.push('')
-      }
-      return parts.join('\n')
-    }).join('\n')
-    await writeFile(join(staging, 'notes.md'), `${notesMd || '（无笔记）'}\n`)
-
-    const zipPath = join(staging, 'archive.zip')
-    await runPythonZip(staging, zipPath, [
-      'document.pdf',
-      'meta.json',
-      'pages.json',
-      'notes.json',
-      'chat.json',
-      'translation.md',
-      'notes.md',
-    ])
-    return {
-      fileName: `${(bundle.meta.fileName || 'document').replace(/\.pdf$/i, '')}-${safe.slice(0, 8)}.zip`,
-      bytes: await readFile(zipPath),
+  const notesMdText = bundle.notes.map((note, i) => {
+    const head = note.type === 'highlight'
+      ? `### ${i + 1}. 划词标记（第 ${note.page ?? '?'} 页）`
+      : `### ${i + 1}. 自由笔记${note.page != null ? `（第 ${note.page} 页）` : ''}`
+    const parts = [head, '']
+    if (note.excerpt) {
+      parts.push('> ' + String(note.excerpt).replace(/\n/g, '\n> '))
+      parts.push('')
     }
-  } finally {
-    await rm(staging, { recursive: true, force: true }).catch(() => {})
+    if (note.comment) {
+      parts.push(String(note.comment))
+      parts.push('')
+    }
+    return parts.join('\n')
+  }).join('\n')
+  const notesMd = Buffer.from(`${notesMdText || '（无笔记）'}\n`, 'utf8')
+
+  const bytes = createZipBuffer([
+    { name: 'document.pdf', data: pdf },
+    { name: 'meta.json', data: metaJson },
+    { name: 'pages.json', data: pagesJson },
+    { name: 'notes.json', data: notesJson },
+    { name: 'chat.json', data: chatJson },
+    { name: 'translation.md', data: translationMd },
+    { name: 'notes.md', data: notesMd },
+  ])
+
+  return {
+    fileName: `${(bundle.meta.fileName || 'document').replace(/\.pdf$/i, '')}-${safe.slice(0, 8)}.zip`,
+    bytes,
   }
 }
 
-function runPythonZip(stagingDir, zipPath, names) {
-  const script = `
-import zipfile, os, sys
-staging, zip_path = sys.argv[1], sys.argv[2]
-names = sys.argv[3:]
-with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for name in names:
-        path = os.path.join(staging, name)
-        if os.path.isfile(path):
-            zf.write(path, arcname=name)
-`
-  return new Promise((resolve, reject) => {
-    const child = spawn('python3', ['-c', script, stagingDir, zipPath, ...names], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let err = ''
-    child.stderr.on('data', chunk => { err += String(chunk) })
-    child.on('error', reject)
-    child.on('close', code => {
-      if (code === 0) resolve()
-      else reject(new Error(err || `zip_failed_${code}`))
-    })
-  })
+/** CRC-32 (ISO 3309 / ZIP) lookup table. */
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i += 1) {
+    let c = i
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    }
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32Bytes(buf) {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function zipU16(n) {
+  const b = Buffer.alloc(2)
+  b.writeUInt16LE(n >>> 0, 0)
+  return b
+}
+
+function zipU32(n) {
+  const b = Buffer.alloc(4)
+  b.writeUInt32LE(n >>> 0, 0)
+  return b
+}
+
+/**
+ * Build a ZIP archive in memory with DEFLATE (STORE when deflate does not shrink).
+ * Pure Node.js — does not call python3 or any external zip CLI.
+ */
+function createZipBuffer(entries) {
+  const localParts = []
+  const centralParts = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const name = Buffer.from(String(entry.name), 'utf8')
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data)
+    const checksum = crc32Bytes(data)
+    let compressed = deflateRawSync(data, { level: 9 })
+    let method = 8
+    if (compressed.length >= data.length) {
+      compressed = data
+      method = 0
+    }
+
+    const localHeader = Buffer.concat([
+      zipU32(0x04034b50),
+      zipU16(20),
+      zipU16(0),
+      zipU16(method),
+      zipU16(0),
+      zipU16(0),
+      zipU32(checksum),
+      zipU32(compressed.length),
+      zipU32(data.length),
+      zipU16(name.length),
+      zipU16(0),
+      name,
+    ])
+
+    const centralHeader = Buffer.concat([
+      zipU32(0x02014b50),
+      zipU16(20),
+      zipU16(20),
+      zipU16(0),
+      zipU16(method),
+      zipU16(0),
+      zipU16(0),
+      zipU32(checksum),
+      zipU32(compressed.length),
+      zipU32(data.length),
+      zipU16(name.length),
+      zipU16(0),
+      zipU16(0),
+      zipU16(0),
+      zipU16(0),
+      zipU32(0),
+      zipU32(offset),
+      name,
+    ])
+
+    localParts.push(localHeader, compressed)
+    centralParts.push(centralHeader)
+    offset += localHeader.length + compressed.length
+  }
+
+  const central = Buffer.concat(centralParts)
+  const end = Buffer.concat([
+    zipU32(0x06054b50),
+    zipU16(0),
+    zipU16(0),
+    zipU16(entries.length),
+    zipU16(entries.length),
+    zipU32(central.length),
+    zipU32(offset),
+    zipU16(0),
+  ])
+
+  return Buffer.concat([...localParts, central, end])
 }
 
 export function newNoteId() {

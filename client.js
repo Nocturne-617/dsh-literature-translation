@@ -8,7 +8,39 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'literature-translation';
     const NS = 'literatureTranslation';
     const TRANSLATE_ROUTE = 'api/literature-translation/translate';
+    const TRANSLATE_JOB_ROUTE = 'api/literature-translation/translate/job';
     const CHAT_ROUTE = 'api/literature-translation/chat';
+    const LAST_DOC_HASH_KEY = 'dsh-literature-translation:last-doc-hash';
+
+    /** Survives panel unmount within the same page session (not a full refresh). */
+    const workspaceSession = {
+      snapshot: null,
+      listeners: new Set(),
+      getSnapshot() {
+        return this.snapshot;
+      },
+      update(patch, options = {}) {
+        const emit = options.emit !== false;
+        this.snapshot = { ...(this.snapshot || {}), ...patch, _ts: Date.now() };
+        if (typeof patch.docHash === 'string' && patch.docHash) {
+          try { window.localStorage.setItem(LAST_DOC_HASH_KEY, patch.docHash); } catch { /* ignore */ }
+        }
+        if (emit) {
+          for (const fn of this.listeners) {
+            try { fn(this.snapshot); } catch { /* ignore */ }
+          }
+        }
+      },
+      subscribe(fn) {
+        this.listeners.add(fn);
+        return () => { this.listeners.delete(fn); };
+      },
+    };
+
+    function readLastDocHash() {
+      try { return window.localStorage.getItem(LAST_DOC_HASH_KEY) || ''; } catch { return ''; }
+    }
+
     const ARCHIVES_ROUTE = 'api/literature-translation/archives';
     const ARCHIVE_ROUTE = 'api/literature-translation/archive';
     const ARCHIVE_PDF_ROUTE = 'api/literature-translation/archive/pdf';
@@ -34,6 +66,10 @@ window.__ModuleLoader__.load({
       thinkingOff: '关闭思考',
       startTranslate: '开始翻译',
       syncScroll: '同步滚动',
+      zoomOut: '缩小',
+      zoomIn: '放大',
+      zoomReset: '默认',
+      zoomLevel: '{n}%',
       refreshModels: '刷新模型',
       noFile: '未选择文件',
       noModel: '未选择模型',
@@ -52,6 +88,8 @@ window.__ModuleLoader__.load({
       emptyRight: '译文将显示在这里',
       pageLabel: '第 {n} 页',
       skipped: '（本页无文本，已跳过）',
+      skippedBackMatter: '（本页为文末无关内容，已省略）',
+      emptyTranslation: '（本页译文为空，可继续翻译重试）',
       statusReady: '已选择文件与模型，可以开始翻译',
       statusNeedBoth: '请先选择 PDF 文件和模型',
       statusDone: '翻译完成',
@@ -75,6 +113,8 @@ window.__ModuleLoader__.load({
       citeNote: '引用',
       citeAll: '引用全部笔记',
       clearCite: '清除引用',
+      jumpCite: '跳转到原文与译文',
+      citeJumpNoRight: '该页暂无译文可跳转',
       chatPlaceholder: '针对这篇文献提问…',
       sendChat: '发送',
       clearChat: '清空对话',
@@ -116,6 +156,10 @@ window.__ModuleLoader__.load({
       thinkingOff: 'Thinking off',
       startTranslate: 'Translate',
       syncScroll: 'Sync scroll',
+      zoomOut: 'Zoom out',
+      zoomIn: 'Zoom in',
+      zoomReset: 'Reset',
+      zoomLevel: '{n}%',
       refreshModels: 'Refresh models',
       noFile: 'No file selected',
       noModel: 'No model selected',
@@ -134,6 +178,8 @@ window.__ModuleLoader__.load({
       emptyRight: 'Translation will appear here',
       pageLabel: 'Page {n}',
       skipped: '(No text on this page)',
+      skippedBackMatter: '(Back-matter on this page was omitted)',
+      emptyTranslation: '(Empty translation — continue to retry)',
       statusReady: 'File and model selected — ready to translate',
       statusNeedBoth: 'Choose a PDF and a model first',
       statusDone: 'Translation finished',
@@ -157,6 +203,8 @@ window.__ModuleLoader__.load({
       citeNote: 'Cite',
       citeAll: 'Cite all notes',
       clearCite: 'Clear cites',
+      jumpCite: 'Jump to original and translation',
+      citeJumpNoRight: 'No translation on this page to jump to',
       chatPlaceholder: 'Ask about this document…',
       sendChat: 'Send',
       clearChat: 'Clear chat',
@@ -601,7 +649,10 @@ window.__ModuleLoader__.load({
 .lit-panes{display:grid;grid-template-columns:1fr 1fr;gap:0;flex:1;min-width:0;min-height:0}
 .lit-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--dsw-alias-border-l2)}
 .lit-pane:last-child{border-right:none}
-.lit-pane-head{padding:8px 12px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);display:flex;justify-content:space-between;gap:8px;align-items:center}
+.lit-pane-head{padding:8px 12px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.lit-zoom-bar{display:flex;align-items:center;gap:4px;margin-left:auto}
+.lit-zoom-bar .lit-btn{padding:2px 8px;min-width:28px;font-size:12px}
+.lit-zoom-level{font-size:12px;color:var(--dsw-alias-label-secondary);min-width:3.2em;text-align:center}
 .lit-pane-body{flex:1;min-height:0;overflow:auto;background:var(--dsw-alias-bg-base)}
 .lit-empty{display:flex;align-items:center;justify-content:center;height:100%;padding:24px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:13px}
 .lit-pages{padding:12px 16px 32px;display:flex;flex-direction:column;gap:16px}
@@ -659,8 +710,10 @@ window.__ModuleLoader__.load({
 .lit-bubble[data-role=user]{background:var(--dsw-alias-bg-layer-2)}
 .lit-bubble[data-role=assistant]{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-bg-layer-2))}
 .lit-chat-compose{display:flex;flex-direction:column;gap:6px;padding:8px 12px;border-top:1px solid var(--dsw-alias-border-l3)}
-.lit-pdf-stack{padding:12px;display:flex;flex-direction:column;gap:12px;align-items:center}
+.lit-pdf-stack{padding:12px;display:flex;flex-direction:column;gap:12px;align-items:center;min-width:min-content}
 .lit-pdf-page{position:relative;box-shadow:0 1px 4px rgba(0,0,0,.12);background:#fff}
+.lit-pdf-page[data-render-state=placeholder]{background:var(--dsw-alias-bg-layer-2,#f0f0f0)}
+.lit-pdf-page[data-render-state=rendering]{background:var(--dsw-alias-bg-layer-2,#f0f0f0)}
 .lit-pdf-page canvas{display:block;width:100%;height:auto}
 .lit-text-layer{position:absolute;inset:0;overflow:clip;line-height:1;opacity:1;pointer-events:auto}
 .lit-text-layer span,.lit-text-layer br{position:absolute;white-space:pre;color:transparent;transform-origin:0% 0%;cursor:text}
@@ -670,6 +723,11 @@ window.__ModuleLoader__.load({
 .lit-text-layer ::selection{background:rgba(0,100,255,.28)}
 .lit-hl{position:absolute;background:rgba(255,214,10,.42);pointer-events:none;mix-blend-mode:multiply}
 .lit-hl[data-flash=true]{outline:2px solid var(--dsw-alias-state-business-primary)}
+.lit-temp-flash{position:absolute;background:rgba(64,158,255,.28);pointer-events:none;outline:2px solid var(--dsw-alias-state-business-primary);z-index:5;border-radius:2px}
+.lit-cite-link{display:inline;padding:0 2px;margin:0 1px;border:none;border-radius:3px;background:var(--dsw-alias-interactive-bg-active,rgba(64,158,255,.16));color:var(--dsw-alias-state-business-primary);font:inherit;line-height:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.lit-cite-link:hover{filter:brightness(0.95)}
+.lit-page[data-cite-flash=true],.lit-pdf-page[data-cite-flash=true]{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+.lit-md-cite-mark{background:rgba(64,158,255,.28);border-radius:2px;outline:1px solid var(--dsw-alias-state-business-primary)}
 .lit-mark-bar{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px dashed var(--dsw-alias-border-l3);border-radius:8px;margin-bottom:8px;background:var(--dsw-alias-bg-base)}
 .lit-lib{position:relative}
 .lit-lib-menu{position:absolute;z-index:20;top:110%;left:0;min-width:280px;max-width:360px;max-height:320px;overflow:auto;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 24px rgba(0,0,0,.18);padding:6px}
@@ -811,11 +869,20 @@ window.__ModuleLoader__.load({
         if (got !== target || group.length === 0) return false;
         jobs.push({ span, item, group });
       }
+
+      // Cache loaded font families once per page instead of scanning document.fonts per run.
+      const loadedFonts = new Set();
+      try {
+        for (const font of document.fonts) {
+          if (font.status === 'loaded') loadedFonts.add(font.family);
+        }
+      } catch { /* ignore */ }
+
+      // Insert all replacement spans first, then measure, then write scaleX —
+      // avoids forcing layout on every piece.
+      const measureJobs = [];
       for (const job of jobs) {
         const { span, item, group } = job;
-        if (group.length === 1 && compactMarkText(group[0].text) === compactMarkText(span.textContent) && group[0].text.replace(/\s+/g, ' ') === span.textContent.replace(/\s+/g, ' ')) {
-          // Still restyle a single run: the substitute font can be wider than the painted glyphs.
-        }
         const parent = span.parentElement;
         const baseTop = parseFloat(span.style.top) || 0;
         const itemY = item.transform[5];
@@ -832,21 +899,25 @@ window.__ModuleLoader__.load({
           } else {
             piece.style.fontSize = span.style.fontSize;
           }
-          const fontLoaded = run.fontName && [...document.fonts].some((font) => font.family === run.fontName && font.status === 'loaded');
+          const fontLoaded = run.fontName && loadedFonts.has(run.fontName);
           piece.style.fontFamily = fontLoaded ? `"${run.fontName}"` : span.style.fontFamily;
           parent.insertBefore(piece, span);
-          const visibleLen = run.text.replace(/\s+$/g, '').length;
-          const domWidth = measureSpanTextWidth(piece, visibleLen);
-          const targetWidth = run.widthNoTrail > 0 ? run.widthNoTrail : run.width;
-          if (domWidth > 0 && targetWidth > 0) {
-            piece.style.transform = `scaleX(${(targetWidth * scale) / domWidth})`;
-          }
+          measureJobs.push({
+            piece,
+            visibleLen: run.text.replace(/\s+$/g, '').length,
+            targetWidth: run.widthNoTrail > 0 ? run.widthNoTrail : run.width,
+          });
         }
         span.remove();
       }
+      for (const job of measureJobs) {
+        const domWidth = measureSpanTextWidth(job.piece, job.visibleLen);
+        if (domWidth > 0 && job.targetWidth > 0) {
+          job.piece.style.transform = `scaleX(${(job.targetWidth * scale) / domWidth})`;
+        }
+      }
       return true;
     }
-
     const textLayerEnds = new Map();
     let textLayerSelectionBound = false;
     function bindTextLayerSelection(layer, end) {
@@ -883,9 +954,23 @@ window.__ModuleLoader__.load({
           return;
         }
         const active = new Set();
+        const candidates = new Set();
         for (let i = 0; i < selection.rangeCount; i += 1) {
           const range = selection.getRangeAt(i);
-          for (const layerDiv of textLayerEnds.keys()) {
+          const nodes = [range.commonAncestorContainer, range.startContainer, range.endContainer];
+          for (const node of nodes) {
+            const el = node && node.nodeType === 3 ? node.parentElement : node;
+            const layer = el && el.closest ? el.closest('.lit-text-layer') : null;
+            if (layer && textLayerEnds.has(layer)) candidates.add(layer);
+          }
+        }
+        // Always reconsider layers that were selecting, so cross-page shrink still resets.
+        for (const layerDiv of textLayerEnds.keys()) {
+          if (layerDiv.classList.contains('selecting')) candidates.add(layerDiv);
+        }
+        for (let i = 0; i < selection.rangeCount; i += 1) {
+          const range = selection.getRangeAt(i);
+          for (const layerDiv of candidates) {
             if (layerDiv.isConnected && range.intersectsNode(layerDiv)) active.add(layerDiv);
           }
         }
@@ -911,21 +996,228 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function PdfViewer({ data, notes, onSelection, leftRef, pageElsLeft, jumpRequest, onScroll, renderErrorLabel, renderingLabel }) {
+
+    /** Structured cite: 【第 n 页】 or 【第 n 页｜摘录】; plain 第 n 页 only when no structured cites. */
+    const CHAT_CITE_STRUCTURED = /【第\s*(\d+)\s*页(?:\s*[｜|/／]\s*([^】]*))?】/g;
+    const CHAT_CITE_PLAIN = /第\s*(\d+)\s*页/g;
+
+    function parseChatCitationSegments(text, pageCount) {
+      const source = String(text || '');
+      const structured = [];
+      CHAT_CITE_STRUCTURED.lastIndex = 0;
+      let m;
+      while ((m = CHAT_CITE_STRUCTURED.exec(source))) {
+        const page = Number(m[1]);
+        if (!Number.isFinite(page) || page < 1) continue;
+        if (pageCount != null && page > pageCount) continue;
+        structured.push({
+          start: m.index,
+          end: m.index + m[0].length,
+          page,
+          excerpt: String(m[2] || '').trim(),
+          label: m[0],
+        });
+      }
+      const plains = [];
+      if (structured.length === 0) {
+        CHAT_CITE_PLAIN.lastIndex = 0;
+        while ((m = CHAT_CITE_PLAIN.exec(source))) {
+          const page = Number(m[1]);
+          if (!Number.isFinite(page) || page < 1) continue;
+          if (pageCount != null && page > pageCount) continue;
+          plains.push({
+            start: m.index,
+            end: m.index + m[0].length,
+            page,
+            excerpt: '',
+            label: m[0],
+          });
+        }
+      }
+      const cites = [...structured, ...plains].sort((a, b) => a.start - b.start);
+      const segments = [];
+      let cursor = 0;
+      for (const cite of cites) {
+        if (cite.start > cursor) segments.push({ type: 'text', value: source.slice(cursor, cite.start) });
+        segments.push({ type: 'cite', page: cite.page, excerpt: cite.excerpt, label: cite.label });
+        cursor = cite.end;
+      }
+      if (cursor < source.length) segments.push({ type: 'text', value: source.slice(cursor) });
+      if (!segments.length) segments.push({ type: 'text', value: source });
+      return segments;
+    }
+
+    function flashPageShell(pageEl) {
+      if (!pageEl) return;
+      pageEl.dataset.citeFlash = 'true';
+      setTimeout(() => { pageEl.dataset.citeFlash = 'false'; }, 1200);
+    }
+
+    /** Briefly mark excerpt in translation DOM; does not create a note. */
+    function flashExcerptInDom(root, excerpt) {
+      if (!root || !excerpt) return false;
+      const needle = String(excerpt).replace(/\s+/g, ' ').trim();
+      if (!needle) return false;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let full = '';
+      const pieces = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        const value = node.nodeValue || '';
+        pieces.push({ node, start: full.length, end: full.length + value.length });
+        full += value;
+      }
+      let idx = full.indexOf(needle);
+      if (idx < 0) {
+        const normFull = full.replace(/\s+/g, ' ');
+        if (normFull.indexOf(needle) < 0) return false;
+        flashPageShell(root.closest?.('.lit-page') || root);
+        return true;
+      }
+      const end = idx + needle.length;
+      let startPiece = null;
+      let endPiece = null;
+      for (const p of pieces) {
+        if (!startPiece && idx >= p.start && idx < p.end) startPiece = p;
+        if (end > p.start && end <= p.end) endPiece = p;
+      }
+      if (!startPiece || !endPiece) {
+        flashPageShell(root.closest?.('.lit-page') || root);
+        return true;
+      }
+      try {
+        const range = document.createRange();
+        range.setStart(startPiece.node, idx - startPiece.start);
+        range.setEnd(endPiece.node, end - endPiece.start);
+        const mark = document.createElement('mark');
+        mark.className = 'lit-md-cite-mark';
+        range.surroundContents(mark);
+        setTimeout(() => {
+          if (!mark.parentNode) return;
+          const parent = mark.parentNode;
+          while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+          parent.removeChild(mark);
+          parent.normalize?.();
+        }, 1200);
+        mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return true;
+      } catch {
+        flashPageShell(root.closest?.('.lit-page') || root);
+        return true;
+      }
+    }
+
+    /** Temporary overlay on PDF page for excerpt; never writes a note. */
+    function flashExcerptInPdfPage(pageEl, excerpt) {
+      if (!pageEl || !excerpt) return false;
+      pageEl.querySelectorAll('.lit-temp-flash').forEach((el) => el.remove());
+      const needle = String(excerpt).replace(/\s+/g, ' ').trim();
+      if (!needle) return false;
+      const layer = pageEl.querySelector('.lit-text-layer');
+      if (!layer) return false;
+      const spans = [...layer.querySelectorAll('span')];
+      if (!spans.length) return false;
+      const parts = spans.map((span) => ({ span, text: span.textContent || '' }));
+      const joined = parts.map((p) => p.text).join('');
+      const start = joined.indexOf(needle);
+      if (start < 0) {
+        const collapsed = joined.replace(/\s+/g, ' ');
+        if (collapsed.indexOf(needle) < 0) return false;
+        return false;
+      }
+      const end = start + needle.length;
+      let cursor = 0;
+      const pageRect = pageEl.getBoundingClientRect();
+      const boxes = [];
+      for (const part of parts) {
+        const next = cursor + part.text.length;
+        if (next > start && cursor < end) {
+          const rect = part.span.getBoundingClientRect();
+          if (pageRect.width > 0 && pageRect.height > 0) {
+            boxes.push({
+              left: ((rect.left - pageRect.left) / pageRect.width) * 100,
+              top: ((rect.top - pageRect.top) / pageRect.height) * 100,
+              width: (rect.width / pageRect.width) * 100,
+              height: (rect.height / pageRect.height) * 100,
+            });
+          }
+        }
+        cursor = next;
+      }
+      if (!boxes.length) return false;
+      for (const box of boxes) {
+        const el = document.createElement('div');
+        el.className = 'lit-temp-flash';
+        el.style.left = `${box.left}%`;
+        el.style.top = `${box.top}%`;
+        el.style.width = `${box.width}%`;
+        el.style.height = `${box.height}%`;
+        pageEl.appendChild(el);
+        setTimeout(() => { el.remove(); }, 1200);
+      }
+      return true;
+    }
+
+
+    const DEFAULT_PDF_SCALE = 1.2;
+    const MIN_PDF_SCALE = 0.7;
+    const MAX_PDF_SCALE = 2.8;
+    const PDF_SCALE_STEP = 0.2;
+
+    function clampPdfScale(scale) {
+      const n = Number(scale);
+      if (!Number.isFinite(n)) return DEFAULT_PDF_SCALE;
+      return Math.min(MAX_PDF_SCALE, Math.max(MIN_PDF_SCALE, Math.round(n * 100) / 100));
+    }
+
+    const PDF_RENDER_BUFFER = 2;
+    const MAX_PDF_OUTPUT_SCALE = 1.5;
+
+    function PdfViewer({ data, notes, onSelection, leftRef, pageElsLeft, jumpRequest, onScroll, scale = DEFAULT_PDF_SCALE, renderErrorLabel, renderingLabel }) {
       const hostRef = useRef(null);
       const [error, setError] = useState(null);
       const [ready, setReady] = useState(false);
+      const [docVersion, setDocVersion] = useState(0);
       const docRef = useRef(null);
+      const pdfjsRef = useRef(null);
+      const renderGenRef = useRef(0);
+      const scrollAnchorRef = useRef(null);
+      const notesRef = useRef(notes);
+      const syncVisibleTimerRef = useRef(null);
+      const renderingPagesRef = useRef(new Set());
+      const pdfScale = clampPdfScale(scale);
+      notesRef.current = notes;
 
+      const paintPageHighlights = useCallback((pageEl, pageNum, noteList) => {
+        if (!pageEl) return;
+        const layer = pageEl.querySelector('.lit-hl-layer');
+        if (!layer) return;
+        layer.innerHTML = '';
+        const pageNotes = (noteList || []).filter(n => n.type === 'highlight' && Number(n.page) === pageNum);
+        for (const note of pageNotes) {
+          for (const rect of note.rects || []) {
+            const el = document.createElement('div');
+            el.className = 'lit-hl';
+            el.dataset.noteId = note.id;
+            el.style.left = `${(rect.x || 0) * 100}%`;
+            el.style.top = `${(rect.y || 0) * 100}%`;
+            el.style.width = `${(rect.w || 0) * 100}%`;
+            el.style.height = `${(rect.h || 0) * 100}%`;
+            layer.appendChild(el);
+          }
+        }
+      }, []);
+
+      // Load the PDF document once per byte buffer. Zoom reuses this document.
       useEffect(() => {
         let cancelled = false;
-        const pageMap = pageElsLeft;
         setReady(false);
         setError(null);
         (async () => {
           try {
             const pdfjs = await loadPdfjs();
             if (cancelled) return;
+            pdfjsRef.current = pdfjs;
             if (docRef.current) {
               try { await docRef.current.destroy(); } catch { /* ignore */ }
               docRef.current = null;
@@ -937,86 +1229,7 @@ window.__ModuleLoader__.load({
               return;
             }
             docRef.current = doc;
-            const host = hostRef.current;
-            if (!host) return;
-            host.innerHTML = '';
-            pageMap.current.clear();
-            const scale = 1.2;
-            for (let i = 1; i <= doc.numPages; i += 1) {
-              const page = await doc.getPage(i);
-              if (cancelled) return;
-              const viewport = page.getViewport({ scale });
-              const pageEl = document.createElement('div');
-              pageEl.className = 'lit-pdf-page';
-              pageEl.dataset.page = String(i);
-              pageEl.style.width = `${viewport.width}px`;
-              pageEl.style.height = `${viewport.height}px`;
-
-              const canvas = document.createElement('canvas');
-              const ctx2d = canvas.getContext('2d');
-              const outputScale = window.devicePixelRatio || 1;
-              canvas.width = Math.floor(viewport.width * outputScale);
-              canvas.height = Math.floor(viewport.height * outputScale);
-              canvas.style.width = `${viewport.width}px`;
-              canvas.style.height = `${viewport.height}px`;
-              const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
-              await page.render({ canvasContext: ctx2d, viewport, transform }).promise;
-
-              const textLayerDiv = document.createElement('div');
-              textLayerDiv.className = 'lit-text-layer';
-              // pdf.js sizes text-layer glyphs with calc(var(--scale-factor) * …).
-              // Without this variable the font-size declaration is invalid, spans
-              // fall back to the inherited 16px, and selection boxes no longer
-              // match the painted glyphs or stay inside one line.
-              textLayerDiv.style.setProperty('--scale-factor', String(viewport.scale));
-              textLayerDiv.style.width = `${viewport.width}px`;
-              textLayerDiv.style.height = `${viewport.height}px`;
-              const textContent = await page.getTextContent();
-              const textLayer = new pdfjs.TextLayer({
-                textContentSource: textContent,
-                container: textLayerDiv,
-                viewport,
-              });
-              await textLayer.render();
-              const endOfContent = document.createElement('div');
-              endOfContent.className = 'lit-end-of-content';
-              textLayerDiv.appendChild(endOfContent);
-              bindTextLayerSelection(textLayerDiv, endOfContent);
-
-              const hlLayer = document.createElement('div');
-              hlLayer.className = 'lit-hl-layer';
-              hlLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
-              hlLayer.dataset.hlPage = String(i);
-
-              pageEl.appendChild(canvas);
-              pageEl.appendChild(hlLayer);
-              pageEl.appendChild(textLayerDiv);
-              host.appendChild(pageEl);
-              pageMap.current.set(i, pageEl);
-              try {
-                const opList = await page.getOperatorList();
-                const runs = collectPositionedTextRuns(pdfjs, opList);
-                const spans = [...textLayerDiv.querySelectorAll('span')].filter((span) => (
-                  !span.classList.contains('markedContent')
-                  && !span.classList.contains('lit-end-of-content')
-                  && span.firstChild
-                  && span.firstChild.nodeType === 3
-                ));
-                const items = textContent.items.filter((item) => item.str !== undefined && item.str !== '');
-                if (spans.length === items.length) {
-                  alignTextLayerRuns(
-                    textLayerDiv,
-                    spans,
-                    items,
-                    runs,
-                    viewport.width / viewport.scale,
-                    viewport.height / viewport.scale,
-                    viewport.scale,
-                  );
-                }
-              } catch { /* keep the pdf.js text layer if run alignment fails */ }
-            }
-            if (!cancelled) setReady(true);
+            setDocVersion((v) => v + 1);
           } catch (err) {
             if (!cancelled) setError(err instanceof Error ? err.message : String(err));
           }
@@ -1028,46 +1241,316 @@ window.__ModuleLoader__.load({
             docRef.current = null;
           }
         };
-      }, [data, pageElsLeft]);
+      }, [data]);
 
+      // Build exact-size placeholders for every page, then lazily render the visible window.
       useEffect(() => {
-        if (!ready || !hostRef.current) return undefined;
-        const paint = () => {
-          for (const pageEl of hostRef.current.querySelectorAll('.lit-pdf-page')) {
-            const page = Number(pageEl.dataset.page);
-            const layer = pageEl.querySelector('.lit-hl-layer');
-            if (!layer) continue;
-            layer.innerHTML = '';
-            const pageNotes = (notes || []).filter(n => n.type === 'highlight' && Number(n.page) === page);
-            for (const note of pageNotes) {
-              for (const rect of note.rects || []) {
-                const el = document.createElement('div');
-                el.className = 'lit-hl';
-                el.dataset.noteId = note.id;
-                el.style.left = `${(rect.x || 0) * 100}%`;
-                el.style.top = `${(rect.y || 0) * 100}%`;
-                el.style.width = `${(rect.w || 0) * 100}%`;
-                el.style.height = `${(rect.h || 0) * 100}%`;
-                layer.appendChild(el);
+        const doc = docRef.current;
+        if (!doc || !docVersion) return undefined;
+        let cancelled = false;
+        const gen = ++renderGenRef.current;
+        const pageMap = pageElsLeft;
+        renderingPagesRef.current = new Set();
+        setReady(false);
+
+        const scroller = leftRef?.current;
+        const hostExisting = hostRef.current;
+        if (scroller && hostExisting && hostExisting.querySelector('.lit-pdf-page')) {
+          const mid = scroller.scrollTop + scroller.clientHeight * 0.3;
+          let anchor = null;
+          for (const pageEl of hostExisting.querySelectorAll('.lit-pdf-page')) {
+            const top = pageEl.offsetTop;
+            const bottom = top + pageEl.offsetHeight;
+            if (bottom > mid) {
+              anchor = {
+                page: Number(pageEl.dataset.page),
+                ratio: pageEl.offsetHeight > 0 ? (mid - top) / pageEl.offsetHeight : 0,
+              };
+              break;
+            }
+          }
+          scrollAnchorRef.current = anchor;
+        }
+
+        const releasePage = (pageEl) => {
+          if (!pageEl || pageEl.dataset.renderState !== 'ready') return;
+          const textLayer = pageEl.querySelector('.lit-text-layer');
+          if (textLayer) {
+            textLayerEnds.delete(textLayer);
+            textLayer.remove();
+          }
+          pageEl.querySelector('canvas')?.remove();
+          pageEl.dataset.renderState = 'placeholder';
+        };
+
+        const renderPage = async (pageIndex) => {
+          if (cancelled || gen !== renderGenRef.current) return;
+          const pageEl = pageMap.current.get(pageIndex);
+          if (!pageEl) return;
+          const state = pageEl.dataset.renderState || 'placeholder';
+          if (state === 'ready' || state === 'rendering') return;
+          if (renderingPagesRef.current.has(pageIndex)) return;
+          renderingPagesRef.current.add(pageIndex);
+          pageEl.dataset.renderState = 'rendering';
+          try {
+            const pdfjs = pdfjsRef.current || await loadPdfjs();
+            pdfjsRef.current = pdfjs;
+            const page = await doc.getPage(pageIndex);
+            if (cancelled || gen !== renderGenRef.current) return;
+            const viewport = page.getViewport({ scale: pdfScale });
+            pageEl.style.width = `${viewport.width}px`;
+            pageEl.style.height = `${viewport.height}px`;
+
+            const canvas = document.createElement('canvas');
+            const ctx2d = canvas.getContext('2d');
+            const outputScale = Math.min(window.devicePixelRatio || 1, MAX_PDF_OUTPUT_SCALE);
+            canvas.width = Math.floor(viewport.width * outputScale);
+            canvas.height = Math.floor(viewport.height * outputScale);
+            canvas.style.width = `${viewport.width}px`;
+            canvas.style.height = `${viewport.height}px`;
+            const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null;
+            await page.render({ canvasContext: ctx2d, viewport, transform }).promise;
+            if (cancelled || gen !== renderGenRef.current) return;
+
+            const textLayerDiv = document.createElement('div');
+            textLayerDiv.className = 'lit-text-layer';
+            textLayerDiv.style.setProperty('--scale-factor', String(viewport.scale));
+            textLayerDiv.style.width = `${viewport.width}px`;
+            textLayerDiv.style.height = `${viewport.height}px`;
+            const textContent = await page.getTextContent();
+            const textLayer = new pdfjs.TextLayer({
+              textContentSource: textContent,
+              container: textLayerDiv,
+              viewport,
+            });
+            await textLayer.render();
+            if (cancelled || gen !== renderGenRef.current) return;
+            const endOfContent = document.createElement('div');
+            endOfContent.className = 'lit-end-of-content';
+            textLayerDiv.appendChild(endOfContent);
+            bindTextLayerSelection(textLayerDiv, endOfContent);
+
+            // Replace previous content but keep highlight layer.
+            pageEl.querySelector('canvas')?.remove();
+            const oldText = pageEl.querySelector('.lit-text-layer');
+            if (oldText) {
+              textLayerEnds.delete(oldText);
+              oldText.remove();
+            }
+            let hlLayer = pageEl.querySelector('.lit-hl-layer');
+            if (!hlLayer) {
+              hlLayer = document.createElement('div');
+              hlLayer.className = 'lit-hl-layer';
+              hlLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+              hlLayer.dataset.hlPage = String(pageIndex);
+              pageEl.appendChild(hlLayer);
+            }
+            pageEl.insertBefore(canvas, hlLayer);
+            pageEl.appendChild(textLayerDiv);
+
+            // Align only when span/item counts match; skip getOperatorList otherwise.
+            try {
+              const spans = [...textLayerDiv.querySelectorAll('span')].filter((span) => (
+                !span.classList.contains('markedContent')
+                && !span.classList.contains('lit-end-of-content')
+                && span.firstChild
+                && span.firstChild.nodeType === 3
+              ));
+              const items = textContent.items.filter((item) => item.str !== undefined && item.str !== '');
+              if (spans.length === items.length && spans.length > 0) {
+                const opList = await page.getOperatorList();
+                const runs = collectPositionedTextRuns(pdfjs, opList);
+                alignTextLayerRuns(
+                  textLayerDiv,
+                  spans,
+                  items,
+                  runs,
+                  viewport.width / viewport.scale,
+                  viewport.height / viewport.scale,
+                  viewport.scale,
+                );
               }
+            } catch { /* keep the pdf.js text layer if run alignment fails */ }
+
+            pageEl.dataset.renderState = 'ready';
+            paintPageHighlights(pageEl, pageIndex, notesRef.current);
+            // If the user scrolled away while this page was rendering, free it again.
+            const { from, to } = visiblePageRange();
+            if (pageIndex < from || pageIndex > to) releasePage(pageEl);
+          } catch (err) {
+            if (pageEl) pageEl.dataset.renderState = 'placeholder';
+            if (!cancelled && gen === renderGenRef.current) {
+              console.warn('pdf page render failed', pageIndex, err);
+            }
+          } finally {
+            renderingPagesRef.current.delete(pageIndex);
+          }
+        };
+
+        const visiblePageRange = () => {
+          const scrollerNow = leftRef?.current;
+          const total = doc.numPages;
+          if (!scrollerNow || total < 1) return { from: 1, to: Math.min(total, 1 + PDF_RENDER_BUFFER) };
+          const viewTop = scrollerNow.scrollTop;
+          const viewBottom = viewTop + scrollerNow.clientHeight;
+          let from = total;
+          let to = 1;
+          for (let i = 1; i <= total; i += 1) {
+            const el = pageMap.current.get(i);
+            if (!el) continue;
+            const top = el.offsetTop;
+            const bottom = top + el.offsetHeight;
+            if (bottom >= viewTop - 8 && top <= viewBottom + 8) {
+              if (i < from) from = i;
+              if (i > to) to = i;
+            }
+          }
+          if (from > to) {
+            // Fallback before layout settles: first pages.
+            from = 1;
+            to = Math.min(total, 1 + PDF_RENDER_BUFFER);
+          }
+          from = Math.max(1, from - PDF_RENDER_BUFFER);
+          to = Math.min(total, to + PDF_RENDER_BUFFER);
+          return { from, to };
+        };
+
+        const syncVisiblePages = async () => {
+          if (cancelled || gen !== renderGenRef.current) return;
+          const { from, to } = visiblePageRange();
+          const keep = new Set();
+          for (let i = from; i <= to; i += 1) keep.add(i);
+          for (let i = 1; i <= doc.numPages; i += 1) {
+            const el = pageMap.current.get(i);
+            if (!el) continue;
+            if (keep.has(i)) {
+              if (el.dataset.renderState === 'placeholder') void renderPage(i);
+            } else if (el.dataset.renderState === 'ready') {
+              releasePage(el);
             }
           }
         };
-        paint();
+
+        const scheduleSyncVisible = () => {
+          if (syncVisibleTimerRef.current) window.clearTimeout(syncVisibleTimerRef.current);
+          syncVisibleTimerRef.current = window.setTimeout(() => {
+            void syncVisiblePages();
+          }, 50);
+        };
+
+        (async () => {
+          try {
+            const pdfjs = pdfjsRef.current || await loadPdfjs();
+            pdfjsRef.current = pdfjs;
+            if (cancelled || gen !== renderGenRef.current) return;
+            const host = hostRef.current;
+            if (!host) return;
+            host.innerHTML = '';
+            pageMap.current.clear();
+
+            // Exact placeholders first so jump / sync-scroll / zoom anchors stay correct.
+            for (let i = 1; i <= doc.numPages; i += 1) {
+              if (cancelled || gen !== renderGenRef.current) return;
+              const page = await doc.getPage(i);
+              const viewport = page.getViewport({ scale: pdfScale });
+              const pageEl = document.createElement('div');
+              pageEl.className = 'lit-pdf-page';
+              pageEl.dataset.page = String(i);
+              pageEl.dataset.renderState = 'placeholder';
+              pageEl.style.width = `${viewport.width}px`;
+              pageEl.style.height = `${viewport.height}px`;
+              const hlLayer = document.createElement('div');
+              hlLayer.className = 'lit-hl-layer';
+              hlLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+              hlLayer.dataset.hlPage = String(i);
+              pageEl.appendChild(hlLayer);
+              host.appendChild(pageEl);
+              pageMap.current.set(i, pageEl);
+              paintPageHighlights(pageEl, i, notesRef.current);
+              if (i % 8 === 0) {
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+              }
+            }
+
+            if (cancelled || gen !== renderGenRef.current) return;
+            setReady(true);
+
+            const anchor = scrollAnchorRef.current;
+            if (anchor && leftRef?.current) {
+              const pageEl = pageMap.current.get(anchor.page);
+              if (pageEl) {
+                const ratio = Math.min(1, Math.max(0, Number(anchor.ratio) || 0));
+                leftRef.current.scrollTop = Math.max(
+                  0,
+                  pageEl.offsetTop + pageEl.offsetHeight * ratio - leftRef.current.clientHeight * 0.3,
+                );
+              }
+            }
+
+            await syncVisiblePages();
+          } catch (err) {
+            if (!cancelled && gen === renderGenRef.current) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          }
+        })();
+
+        // Expose sync helper on the host for scroll wrapping.
+        const hostEl = hostRef.current;
+        if (hostEl) hostEl.__litSyncVisible = scheduleSyncVisible;
+
+        return () => {
+          cancelled = true;
+          if (syncVisibleTimerRef.current) {
+            window.clearTimeout(syncVisibleTimerRef.current);
+            syncVisibleTimerRef.current = null;
+          }
+          if (hostEl && hostEl.__litSyncVisible === scheduleSyncVisible) {
+            delete hostEl.__litSyncVisible;
+          }
+        };
+      }, [docVersion, pdfScale, pageElsLeft, leftRef, paintPageHighlights]);
+
+      useEffect(() => {
+        if (!ready || !hostRef.current) return undefined;
+        // Highlights are percentage-based and live on the hl layer that survives
+        // placeholder / release cycles, so paint every page — not only ready ones.
+        for (const pageEl of hostRef.current.querySelectorAll('.lit-pdf-page')) {
+          paintPageHighlights(pageEl, Number(pageEl.dataset.page), notes);
+        }
         return undefined;
-      }, [notes, ready]);
+      }, [notes, ready, paintPageHighlights]);
 
       useEffect(() => {
         if (!jumpRequest || !ready) return;
         const pageEl = pageElsLeft.current.get(jumpRequest.page);
-        if (pageEl) {
-          pageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const marks = pageEl.querySelectorAll(`.lit-hl[data-note-id="${jumpRequest.id}"]`);
-          marks.forEach((el) => {
-            el.dataset.flash = 'true';
-            setTimeout(() => { el.dataset.flash = 'false'; }, 1200);
-          });
-        }
+        if (!pageEl) return;
+        pageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Ask lazy renderer to materialize this page (and neighbors) before flashing.
+        const host = hostRef.current;
+        if (host && typeof host.__litSyncVisible === 'function') host.__litSyncVisible();
+        const tryFlash = () => {
+          const el = pageElsLeft.current.get(jumpRequest.page);
+          if (!el) return;
+          if (el.dataset.renderState !== 'ready') {
+            window.setTimeout(tryFlash, 80);
+            return;
+          }
+          if (jumpRequest.id) {
+            const marks = el.querySelectorAll(`.lit-hl[data-note-id="${jumpRequest.id}"]`);
+            marks.forEach((mark) => {
+              mark.dataset.flash = 'true';
+              setTimeout(() => { mark.dataset.flash = 'false'; }, 1200);
+            });
+          }
+          if (jumpRequest.excerpt) {
+            const ok = flashExcerptInPdfPage(el, jumpRequest.excerpt);
+            if (!ok) flashPageShell(el);
+          } else if (!jumpRequest.id) {
+            flashPageShell(el);
+          }
+        };
+        window.setTimeout(tryFlash, 60);
       }, [jumpRequest, ready, pageElsLeft]);
 
       useEffect(() => {
@@ -1101,11 +1584,15 @@ window.__ModuleLoader__.load({
         return () => host.removeEventListener('mouseup', onUp);
       }, [onSelection, ready]);
 
-      return h('div', { className: 'lit-pane-body', ref: leftRef, onScroll },
+      const handleScroll = useCallback((event) => {
+        const host = hostRef.current;
+        if (host && typeof host.__litSyncVisible === 'function') host.__litSyncVisible();
+        if (typeof onScroll === 'function') onScroll(event);
+      }, [onScroll]);
+
+      return h('div', { className: 'lit-pane-body', ref: leftRef, onScroll: handleScroll },
         error
           ? h('div', { className: 'lit-empty' }, `${renderErrorLabel || 'PDF render failed'}: ${error}`)
-          // The stack's contents are built imperatively by pdf.js below; React must not
-          // own children inside it (host.innerHTML = '' would detach them and crash React).
           : [
               !ready && h('div', { key: 'rendering', className: 'lit-empty' }, renderingLabel || '…'),
               h('div', { key: 'stack', className: 'lit-pdf-stack', ref: hostRef }),
@@ -1114,10 +1601,20 @@ window.__ModuleLoader__.load({
     }
 
 
+
     function pageLooksComplete(row) {
       if (!row) return false;
-      if (row.complete === true || row.skipped === true) return true;
+      if (row.skipped === true) return true;
+      if (row.emptyReason === 'back_matter' || row.emptyReason === 'no_source') return true;
       return typeof row.translation === 'string' && row.translation.trim().length > 0;
+    }
+
+    function pageTranslationPlaceholder(page, t) {
+      if (!page) return '';
+      if (page.skipped || page.emptyReason === 'no_source') return t('skipped');
+      if (page.emptyReason === 'back_matter') return t('skippedBackMatter');
+      if (!(page.translation || '').trim()) return t('emptyTranslation');
+      return null;
     }
 
     function findIncompleteFrom(pages, pageCount) {
@@ -1149,15 +1646,17 @@ window.__ModuleLoader__.load({
       const pageElsRight = useRef(new Map());
       const pageElsLeft = useRef(new Map());
       const abortRef = useRef(null);
+      const translateStreamActiveRef = useRef(false);
       const chatAbortRef = useRef(null);
       const syncingRef = useRef(false);
       const saveTimerRef = useRef(null);
       const skipNextSaveRef = useRef(false);
 
-      const [fileName, setFileName] = useState('');
-      const [pdfBytes, setPdfBytes] = useState(null);
-      const [pdfBase64, setPdfBase64] = useState(null);
-      const [docHash, setDocHash] = useState(null);
+      const sessionSnap = workspaceSession.getSnapshot();
+      const [fileName, setFileName] = useState(() => sessionSnap?.fileName || '');
+      const [pdfBytes, setPdfBytes] = useState(() => sessionSnap?.pdfBytes || null);
+      const [pdfBase64, setPdfBase64] = useState(() => sessionSnap?.pdfBase64 || null);
+      const [docHash, setDocHash] = useState(() => sessionSnap?.docHash || null);
       const [models, setModels] = useState([]);
       const [modelsStatus, setModelsStatus] = useState('idle');
       const [modelsError, setModelsError] = useState(null);
@@ -1171,14 +1670,23 @@ window.__ModuleLoader__.load({
       const lastTranslationLevelRef = useRef('');
       const lastChatLevelRef = useRef('');
       const [syncScroll, setSyncScroll] = useState(false);
-      const [busy, setBusy] = useState(false);
+      const [pdfScale, setPdfScale] = useState(() => (
+        typeof sessionSnap?.pdfScale === 'number' ? clampPdfScale(sessionSnap.pdfScale) : DEFAULT_PDF_SCALE
+      ));
+      const [busy, setBusy] = useState(() => Boolean(sessionSnap?.busy));
       const [chatBusy, setChatBusy] = useState(false);
-      const [status, setStatus] = useState({ tone: 'warn', text: t('statusNeedBoth') });
-      const [progressText, setProgressText] = useState('');
-      const [docPageCount, setDocPageCount] = useState(null);
-      const [pages, setPages] = useState(null);
-      const [notes, setNotes] = useState([]);
-      const [chat, setChat] = useState([]);
+      const [status, setStatus] = useState(() => (
+        sessionSnap?.status && typeof sessionSnap.status === 'object'
+          ? sessionSnap.status
+          : { tone: 'warn', text: t('statusNeedBoth') }
+      ));
+      const [progressText, setProgressText] = useState(() => sessionSnap?.progressText || '');
+      const [docPageCount, setDocPageCount] = useState(() => sessionSnap?.docPageCount ?? null);
+      const [pages, setPages] = useState(() => (sessionSnap?.pages != null ? sessionSnap.pages : null));
+      const [notes, setNotes] = useState(() => (Array.isArray(sessionSnap?.notes) ? sessionSnap.notes : []));
+      const [chat, setChat] = useState(() => (Array.isArray(sessionSnap?.chat) ? sessionSnap.chat : []));
+      const autoRestoreTriedRef = useRef(false);
+      const jobPollRef = useRef(null);
       const [sideOpen, setSideOpen] = useState(true);
       const [libraryOpen, setLibraryOpen] = useState(false);
       const [libraryItems, setLibraryItems] = useState([]);
@@ -1200,6 +1708,41 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         writeChatModelPrefs({ separateChat, chatSelection, chatEffort, translationEffort });
       }, [separateChat, chatSelection, chatEffort, translationEffort]);
+
+      // Keep a module-level snapshot so switching panels does not wipe the workspace.
+      useEffect(() => {
+        workspaceSession.update({
+          fileName,
+          pdfBytes,
+          pdfBase64,
+          docHash,
+          pages,
+          notes,
+          chat,
+          busy,
+          progressText,
+          status,
+          docPageCount,
+          pdfScale,
+        }, { emit: false });
+      }, [fileName, pdfBytes, pdfBase64, docHash, pages, notes, chat, busy, progressText, status, docPageCount, pdfScale]);
+
+      useEffect(() => workspaceSession.subscribe((snap) => {
+        if (!snap) return;
+        if (typeof snap.fileName === 'string') setFileName(snap.fileName);
+        if (snap.pdfBytes !== undefined) setPdfBytes(snap.pdfBytes || null);
+        if (snap.pdfBase64 !== undefined) setPdfBase64(snap.pdfBase64 || null);
+        if (snap.docHash !== undefined) setDocHash(snap.docHash || null);
+        if (snap.pages !== undefined) setPages(snap.pages);
+        if (Array.isArray(snap.notes)) setNotes(snap.notes);
+        if (Array.isArray(snap.chat)) setChat(snap.chat);
+        if (typeof snap.busy === 'boolean') setBusy(snap.busy);
+        if (typeof snap.progressText === 'string') setProgressText(snap.progressText);
+        if (snap.status && typeof snap.status === 'object') setStatus(snap.status);
+        if (snap.docPageCount !== undefined) setDocPageCount(snap.docPageCount);
+        if (typeof snap.pdfScale === 'number') setPdfScale(clampPdfScale(snap.pdfScale));
+      }), []);
+
       const canTranslate = Boolean(pdfBase64 && selected && !busy);
       const incompleteFrom = useMemo(() => findIncompleteFrom(pages, docPageCount), [pages, docPageCount]);
       const hasIncompleteTranslation = incompleteFrom != null;
@@ -1278,7 +1821,26 @@ window.__ModuleLoader__.load({
         setCitedIds([]);
         setChatInput('');
         setJumpRequest(null);
-      }, []);
+        setPdfScale(DEFAULT_PDF_SCALE);
+        setBusy(false);
+        setProgressText('');
+        setStatus({ tone: 'warn', text: t('statusNeedBoth') });
+        workspaceSession.update({
+          fileName: '',
+          pdfBytes: null,
+          pdfBase64: null,
+          docHash: null,
+          pages: null,
+          notes: [],
+          chat: [],
+          busy: false,
+          progressText: '',
+          status: { tone: 'warn', text: t('statusNeedBoth') },
+          docPageCount: null,
+          pdfScale: DEFAULT_PDF_SCALE,
+        }, { emit: false });
+        try { window.localStorage.removeItem(LAST_DOC_HASH_KEY); } catch { /* ignore */ }
+      }, [t]);
 
       const refreshLibrary = useCallback(async () => {
         try {
@@ -1289,6 +1851,167 @@ window.__ModuleLoader__.load({
       }, []);
 
       useEffect(() => { void refreshLibrary(); }, [refreshLibrary]);
+
+      // After a full refresh, reopen the last document from the archive; poll job if still running.
+      useEffect(() => {
+        if (autoRestoreTriedRef.current) return undefined;
+        const snap = workspaceSession.getSnapshot();
+        if (snap?.pdfBytes && snap?.docHash) {
+          autoRestoreTriedRef.current = true;
+          return undefined;
+        }
+        const hash = (snap?.docHash || readLastDocHash() || '').toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(hash)) return undefined;
+        let cancelled = false;
+        (async () => {
+          try {
+            const metaRes = await fetch(`${ARCHIVE_ROUTE}?hash=${encodeURIComponent(hash)}`, { credentials: 'include' });
+            const metaData = await metaRes.json().catch(() => ({}));
+            if (cancelled || !metaRes.ok || metaData.ok !== true) return;
+            autoRestoreTriedRef.current = true;
+            const pdfRes = await fetch(`${ARCHIVE_PDF_ROUTE}?hash=${encodeURIComponent(hash)}`, { credentials: 'include' });
+            if (cancelled || !pdfRes.ok) return;
+            const buffer = await pdfRes.arrayBuffer();
+            const bytes = new Uint8Array(buffer);
+            skipNextSaveRef.current = true;
+            setDocHash(hash);
+            setFileName(metaData.meta?.fileName || 'document.pdf');
+            setPdfBytes(bytes);
+            setPdfBase64(bytesToBase64(bytes));
+            setPages(Array.isArray(metaData.pages) && metaData.pages.length ? metaData.pages : null);
+            setDocPageCount(typeof metaData.meta?.pageCount === 'number' ? metaData.meta.pageCount : (Array.isArray(metaData.pages) ? metaData.pages.length : null));
+            setNotes(Array.isArray(metaData.notes) ? metaData.notes : []);
+            setChat(Array.isArray(metaData.chat) ? metaData.chat : []);
+            setPendingMark(null);
+            setCitedIds([]);
+            setPdfScale(DEFAULT_PDF_SCALE);
+
+            let jobRunning = false;
+            try {
+              const jobRes = await fetch(`${TRANSLATE_JOB_ROUTE}?hash=${encodeURIComponent(hash)}`, { credentials: 'include' });
+              const jobData = await jobRes.json().catch(() => ({}));
+              if (jobRes.ok && jobData.ok && jobData.running) {
+                jobRunning = true;
+                setBusy(true);
+                setProgressText(jobData.message || t('translating'));
+                setStatus({ tone: 'muted', text: jobData.message || t('translating') });
+              }
+            } catch { /* ignore */ }
+
+            if (!jobRunning) {
+              if (metaData.meta?.translationIncompleteFrom != null) {
+                setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+              } else if (Array.isArray(metaData.pages) && metaData.pages.some((p) => p && (p.translation || '').trim())) {
+                setStatus({ tone: 'success', text: t('restored') });
+              } else {
+                setStatus({ tone: 'muted', text: t('statusReady') });
+              }
+            }
+            void refreshLibrary();
+          } catch { /* ignore auto-restore errors */ }
+        })();
+        return () => {
+          cancelled = true;
+          // A dependency change or quick unmount can cancel the load before it finishes.
+          // Allow the next mount or rerun to try again.
+          autoRestoreTriedRef.current = false;
+        };
+      }, [t, refreshLibrary]);
+
+      // While a server-side job is running (e.g. after refresh), refresh archive pages.
+      useEffect(() => {
+        if (!busy || !docHash) return undefined;
+        let stopped = false;
+        let seenRunning = false;
+        let unknownPolls = 0;
+        const poll = async () => {
+          if (stopped) return;
+          try {
+            const jobRes = await fetch(`${TRANSLATE_JOB_ROUTE}?hash=${encodeURIComponent(docHash)}`, { credentials: 'include' });
+            const jobData = await jobRes.json().catch(() => ({}));
+            if (stopped) return;
+            if (jobRes.ok && jobData.ok && jobData.running) {
+              seenRunning = true;
+              unknownPolls = 0;
+              if (typeof jobData.message === 'string' && jobData.message) {
+                setProgressText(jobData.message);
+                setStatus({ tone: 'muted', text: jobData.message });
+              }
+              if (typeof jobData.pageCount === 'number' && jobData.pageCount > 0) {
+                setDocPageCount(jobData.pageCount);
+              }
+              try {
+                const metaRes = await fetch(`${ARCHIVE_ROUTE}?hash=${encodeURIComponent(docHash)}`, { credentials: 'include' });
+                const metaData = await metaRes.json().catch(() => ({}));
+                if (!stopped && metaRes.ok && metaData.ok && Array.isArray(metaData.pages)) {
+                  skipNextSaveRef.current = true;
+                  setPages(metaData.pages);
+                }
+              } catch { /* ignore */ }
+            } else if (translateStreamActiveRef.current) {
+              // The original translation stream is still being read. Do not let a
+              // previous finished job record clear the in-progress state.
+            } else if (jobRes.ok && jobData.ok && !jobData.running && (seenRunning || jobData.known)) {
+              // Job finished in the background — pull final archive once.
+              try {
+                const metaRes = await fetch(`${ARCHIVE_ROUTE}?hash=${encodeURIComponent(docHash)}`, { credentials: 'include' });
+                const metaData = await metaRes.json().catch(() => ({}));
+                if (!stopped && metaRes.ok && metaData.ok) {
+                  skipNextSaveRef.current = true;
+                  if (Array.isArray(metaData.pages)) setPages(metaData.pages);
+                  setDocPageCount(typeof metaData.meta?.pageCount === 'number' ? metaData.meta.pageCount : null);
+                  setBusy(false);
+                  setProgressText('');
+                  if (metaData.meta?.translationIncompleteFrom != null) {
+                    setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+                  } else {
+                    setStatus({ tone: 'success', text: t('statusDone') });
+                  }
+                  workspaceSession.update({
+                    busy: false,
+                    progressText: '',
+                    pages: metaData.pages,
+                    status: metaData.meta?.translationIncompleteFrom != null
+                      ? { tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) }
+                      : { tone: 'success', text: t('statusDone') },
+                  });
+                  void refreshLibrary();
+                  return;
+                }
+              } catch { /* ignore */ }
+            } else if (jobRes.ok && jobData.ok && !jobData.running && !seenRunning && !jobData.known) {
+              // No job record yet: the translation may not have registered, or the server restarted.
+              unknownPolls += 1;
+              if (unknownPolls >= 8) {
+                try {
+                  const metaRes = await fetch(`${ARCHIVE_ROUTE}?hash=${encodeURIComponent(docHash)}`, { credentials: 'include' });
+                  const metaData = await metaRes.json().catch(() => ({}));
+                  if (!stopped && metaRes.ok && metaData.ok) {
+                    skipNextSaveRef.current = true;
+                    if (Array.isArray(metaData.pages)) setPages(metaData.pages);
+                    setBusy(false);
+                    setProgressText('');
+                    if (metaData.meta?.translationIncompleteFrom != null) {
+                      setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
+                    }
+                    workspaceSession.update({ busy: false, progressText: '' });
+                    return;
+                  }
+                } catch { /* ignore */ }
+              }
+            }
+          } catch { /* ignore */ }
+          if (!stopped) jobPollRef.current = window.setTimeout(poll, 2000);
+        };
+        jobPollRef.current = window.setTimeout(poll, 1500);
+        return () => {
+          stopped = true;
+          if (jobPollRef.current) {
+            window.clearTimeout(jobPollRef.current);
+            jobPollRef.current = null;
+          }
+        };
+      }, [busy, docHash, t, refreshLibrary]);
 
       const persistArchive = useCallback(async (override = {}) => {
         const hash = override.hash || docHash;
@@ -1372,6 +2095,7 @@ window.__ModuleLoader__.load({
               setChat(Array.isArray(data.chat) ? data.chat : []);
               setPendingMark(null);
               setCitedIds([]);
+              setPdfScale(DEFAULT_PDF_SCALE);
               if (data.meta?.translationIncompleteFrom != null) {
                 setStatus({ tone: 'warn', text: t('statusIncomplete', { n: data.meta.translationIncompleteFrom }) });
               } else {
@@ -1393,6 +2117,7 @@ window.__ModuleLoader__.load({
         setChat([]);
         setPendingMark(null);
         setCitedIds([]);
+        setPdfScale(DEFAULT_PDF_SCALE);
         try {
           await persistArchive({
             hash,
@@ -1444,6 +2169,7 @@ window.__ModuleLoader__.load({
           setChat(Array.isArray(metaData.chat) ? metaData.chat : []);
           setPendingMark(null);
           setCitedIds([]);
+          setPdfScale(DEFAULT_PDF_SCALE);
           if (metaData.meta?.translationIncompleteFrom != null) {
             setStatus({ tone: 'warn', text: t('statusIncomplete', { n: metaData.meta.translationIncompleteFrom }) });
           } else {
@@ -1459,10 +2185,21 @@ window.__ModuleLoader__.load({
         abortRef.current?.abort();
         const ac = new AbortController();
         abortRef.current = ac;
+        translateStreamActiveRef.current = true;
         setBusy(true);
         setProgressText(t('progressParsing'));
         setStatus({ tone: 'muted', text: t('progressParsing') });
+        workspaceSession.update({
+          busy: true,
+          progressText: t('progressParsing'),
+          status: { tone: 'muted', text: t('progressParsing') },
+          docHash,
+          fileName,
+          pdfBytes,
+          pdfBase64,
+        });
         let sawTerminal = false;
+        let keepBusy = false;
         try {
           const response = await fetch(TRANSLATE_ROUTE, {
             method: 'POST',
@@ -1482,6 +2219,21 @@ window.__ModuleLoader__.load({
           const contentType = response.headers.get('content-type') || '';
           if (!response.ok && !contentType.includes('ndjson')) {
             const data = await response.json().catch(() => ({}));
+            if (response.status === 409 && data.error === 'already_running') {
+              sawTerminal = true;
+              keepBusy = true;
+              translateStreamActiveRef.current = false;
+              setBusy(true);
+              setProgressText(data.message || t('translating'));
+              setStatus({ tone: 'muted', text: data.message || t('translating') });
+              workspaceSession.update({
+                busy: true,
+                progressText: data.message || t('translating'),
+                status: { tone: 'muted', text: data.message || t('translating') },
+                docHash,
+              });
+              return;
+            }
             throw new Error(data.message || (t('statusError') + ' (' + response.status + ')'));
           }
 
@@ -1516,6 +2268,13 @@ window.__ModuleLoader__.load({
               if (typeof ev.pageCount === 'number' && ev.pageCount > 0) setDocPageCount(ev.pageCount);
               setProgressText(ev.message);
               setStatus({ tone: 'muted', text: ev.message });
+              workspaceSession.update({
+                busy: true,
+                progressText: ev.message,
+                status: { tone: 'muted', text: ev.message },
+                docPageCount: typeof ev.pageCount === 'number' ? ev.pageCount : undefined,
+                docHash,
+              });
               return;
             }
             if (ev.type === 'page' && ev.page && ev.page.index != null) {
@@ -1523,6 +2282,12 @@ window.__ModuleLoader__.load({
               latestPages = upsertPageList(latestPages, ev.page);
               skipNextSaveRef.current = true;
               setPages(latestPages);
+              workspaceSession.update({
+                busy: true,
+                pages: latestPages,
+                docPageCount: typeof ev.pageCount === 'number' ? ev.pageCount : undefined,
+                docHash,
+              });
               return;
             }
             if (ev.type === 'done') {
@@ -1534,6 +2299,14 @@ window.__ModuleLoader__.load({
               setPages(latestPages);
               setProgressText('');
               setStatus({ tone: 'success', text: t('statusDone') });
+              workspaceSession.update({
+                busy: false,
+                progressText: '',
+                pages: latestPages,
+                status: { tone: 'success', text: t('statusDone') },
+                docPageCount: typeof ev.pageCount === 'number' ? ev.pageCount : latestPages.length || null,
+                docHash,
+              });
               void refreshLibrary();
               return;
             }
@@ -1549,7 +2322,15 @@ window.__ModuleLoader__.load({
               const msg = typeof ev.message === 'string' && ev.message
                 ? ev.message
                 : t('statusError');
-              setStatus({ tone: ev.type === 'incomplete' ? 'warn' : 'error', text: msg });
+              const nextStatus = { tone: ev.type === 'incomplete' ? 'warn' : 'error', text: msg };
+              setStatus(nextStatus);
+              workspaceSession.update({
+                busy: false,
+                progressText: '',
+                pages: latestPages,
+                status: nextStatus,
+                docHash,
+              });
               void refreshLibrary();
             }
           };
@@ -1579,25 +2360,52 @@ window.__ModuleLoader__.load({
               skipNextSaveRef.current = true;
               setPages(latestPages);
             }
+            let nextStatus;
             if (incomplete != null) {
-              setStatus({ tone: 'warn', text: t('statusIncomplete', { n: incomplete }) });
+              nextStatus = { tone: 'warn', text: t('statusIncomplete', { n: incomplete }) };
             } else if (latestPages.length) {
-              setStatus({ tone: 'success', text: t('statusDone') });
+              nextStatus = { tone: 'success', text: t('statusDone') };
             } else {
-              setStatus({ tone: 'error', text: t('statusError') });
+              nextStatus = { tone: 'error', text: t('statusError') };
             }
+            setStatus(nextStatus);
+            workspaceSession.update({
+              busy: false,
+              progressText: '',
+              pages: latestPages,
+              status: nextStatus,
+              docHash,
+            });
             void refreshLibrary();
           }
         } catch (error) {
           if (error?.name === 'AbortError') {
+            // User started a new translation or cancelled. Server may still finish the
+            // previous job for this hash; job polling will pick it up if still running.
             setProgressText('');
             setStatus({ tone: 'warn', text: t('cancelled') });
+            workspaceSession.update({
+              busy: false,
+              progressText: '',
+              status: { tone: 'warn', text: t('cancelled') },
+              docHash,
+            });
           } else {
             setProgressText('');
-            setStatus({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+            const msg = error instanceof Error ? error.message : String(error);
+            setStatus({ tone: 'error', text: msg });
+            workspaceSession.update({
+              busy: false,
+              progressText: '',
+              status: { tone: 'error', text: msg },
+              docHash,
+            });
           }
         } finally {
-          setBusy(false);
+          if (!keepBusy) {
+            translateStreamActiveRef.current = false;
+            setBusy(false);
+          }
         }
       }, [canTranslate, selected, pdfBase64, fileName, docHash, t, refreshLibrary, translationEffort, pages]);
 
@@ -1725,6 +2533,30 @@ window.__ModuleLoader__.load({
         setChat([]);
       }, []);
 
+      const jumpToCite = useCallback((page, excerpt) => {
+        const pageNum = Number(page);
+        if (!Number.isFinite(pageNum) || pageNum < 1) return;
+        setJumpRequest({
+          id: null,
+          page: pageNum,
+          excerpt: excerpt ? String(excerpt).trim() : '',
+          ts: Date.now(),
+        });
+        const rightPage = pageElsRight.current.get(pageNum);
+        if (rightPage) {
+          rightPage.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const body = rightPage.querySelector('.lit-page-b');
+          if (excerpt && body) {
+            const found = flashExcerptInDom(body, excerpt);
+            if (!found) flashPageShell(rightPage);
+          } else {
+            flashPageShell(rightPage);
+          }
+        } else if (pages && pages.length) {
+          setStatus({ tone: 'warn', text: t('citeJumpNoRight') });
+        }
+      }, [pages, t]);
+
       const exportCurrent = useCallback(async () => {
         if (!docHash) {
           setStatus({ tone: 'warn', text: t('noArchive') });
@@ -1846,9 +2678,11 @@ window.__ModuleLoader__.load({
             },
               h('div', { className: 'lit-page-h' }, t('pageLabel', { n: page.index })),
               h('div', { className: 'lit-page-b' },
-                page.skipped
-                  ? t('skipped')
-                  : h(MarkdownBlock, { text: page.translation || '', fallback: '' }),
+                (() => {
+                  const placeholder = pageTranslationPlaceholder(page, t);
+                  if (placeholder) return placeholder;
+                  return h(MarkdownBlock, { text: page.translation || '', fallback: '' });
+                })(),
               ),
             )),
           )
@@ -2065,6 +2899,30 @@ window.__ModuleLoader__.load({
             h('section', { className: 'lit-pane', 'aria-label': t('leftTitle') },
               h('div', { className: 'lit-pane-head' },
                 h('span', null, t('leftTitle')),
+                pdfBytes && h('div', { className: 'lit-zoom-bar', role: 'group', 'aria-label': t('leftTitle') },
+                  h('button', {
+                    type: 'button',
+                    className: 'lit-btn',
+                    title: t('zoomOut'),
+                    disabled: pdfScale <= MIN_PDF_SCALE,
+                    onClick: () => setPdfScale((s) => clampPdfScale(s - PDF_SCALE_STEP)),
+                  }, '−'),
+                  h('span', { className: 'lit-zoom-level' }, t('zoomLevel', { n: Math.round(pdfScale * 100) })),
+                  h('button', {
+                    type: 'button',
+                    className: 'lit-btn',
+                    title: t('zoomIn'),
+                    disabled: pdfScale >= MAX_PDF_SCALE,
+                    onClick: () => setPdfScale((s) => clampPdfScale(s + PDF_SCALE_STEP)),
+                  }, '+'),
+                  h('button', {
+                    type: 'button',
+                    className: 'lit-btn',
+                    title: t('zoomReset'),
+                    disabled: Math.abs(pdfScale - DEFAULT_PDF_SCALE) < 0.001,
+                    onClick: () => setPdfScale(DEFAULT_PDF_SCALE),
+                  }, t('zoomReset')),
+                ),
                 h('span', { className: 'lit-hint' }, t('markHint')),
               ),
               pdfBytes
@@ -2075,6 +2933,7 @@ window.__ModuleLoader__.load({
                   pageElsLeft,
                   jumpRequest,
                   onScroll: syncFromLeft,
+                  scale: pdfScale,
                   renderErrorLabel: t('pdfRenderError'),
                   renderingLabel: t('renderingPdf'),
                   onSelection: (mark) => {
@@ -2171,11 +3030,29 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'lit-side-b' },
                 h('div', { className: 'lit-chat-log' },
-                  chat.map(msg => h('div', {
-                    key: msg.id,
-                    className: 'lit-bubble',
-                    'data-role': msg.role,
-                  }, msg.content)),
+                  chat.map(msg => {
+                    const pageCount = pages?.length || null;
+                    const isAssistant = msg.role === 'assistant';
+                    const segments = isAssistant
+                      ? parseChatCitationSegments(msg.content, pageCount)
+                      : [{ type: 'text', value: msg.content }];
+                    return h('div', {
+                      key: msg.id,
+                      className: 'lit-bubble',
+                      'data-role': msg.role,
+                    }, segments.map((seg, i) => {
+                      if (seg.type === 'cite') {
+                        return h('button', {
+                          key: `c-${i}`,
+                          type: 'button',
+                          className: 'lit-cite-link',
+                          title: t('jumpCite'),
+                          onClick: () => jumpToCite(seg.page, seg.excerpt),
+                        }, seg.label);
+                      }
+                      return h('span', { key: `t-${i}` }, seg.value);
+                    }));
+                  }),
                 ),
               ),
               h('div', { className: 'lit-chat-compose' },

@@ -8,6 +8,7 @@
  *
  * Routes (all under connection.fetch):
  * - POST /api/literature-translation/translate
+ * - GET  /api/literature-translation/translate/job
  * - POST /api/literature-translation/chat
  * - GET  /api/literature-translation/archives
  * - GET  /api/literature-translation/archive
@@ -32,6 +33,7 @@ import {
   newNoteId,
   readPdf,
   readPages,
+  readMeta,
   rebuildIndex,
   sha256Hex,
   upsertArchive,
@@ -51,6 +53,7 @@ export const name = 'literature-translation'
 export const inject = ['llm', 'connection']
 
 export const TRANSLATE_PATH = '/api/literature-translation/translate'
+export const TRANSLATE_JOB_PATH = '/api/literature-translation/translate/job'
 export const CHAT_PATH = '/api/literature-translation/chat'
 export const ARCHIVES_PATH = '/api/literature-translation/archives'
 export const ARCHIVE_PATH = '/api/literature-translation/archive'
@@ -77,17 +80,57 @@ const SYSTEM_PROMPT = [
   '10) 译文中不要输出作者姓名、所属机构、通讯作者说明和邮箱。标题之后直接接摘要或正文。',
   '11) 标题下方、摘要下方、关键词下方各单独占一行写 ---，用来和后面的内容区分。本页没有的项目不要补分割线。原文里已有的 --- 要保留。',
   '12) 文章末尾与正文无关的内容不要翻译，也不要输出：参考文献目录、致谢、数据可用性或数据说明、利益冲突或利益声明、作者贡献说明、补充材料说明，以及文末作者介绍。结论属于正文，要保留。图注和表注要保留。',
+  '13) 若用户标明本页不是第 1 页：不要再次输出篇名、摘要或关键词；不要把本页当成新文章开头；若本页从上一句中间开始，直接接着翻译，不要另起 # 篇名。',
+  '14) 若提供了「衔接参考」，只用于理解上下文，不要翻译、复述或扩写衔接参考本身。',
 ].join('')
 
 const CHAT_SYSTEM_PROMPT = [
   '你是学术文献阅读助手。',
   '用户正在阅读一篇文献：你会收到原文摘录、页码、用户笔记/标记，以及可用的中文译文片段。',
-  '请基于这些材料回答问题；引用时标明页码。',
-  '不要编造原文中没有的内容；材料不足时请明确说明。',
+  '请基于这些材料回答问题。',
+  '引用页面时必须使用可点击格式：【第 n 页】；若指向具体段落，写成【第 n 页｜不超过40字的原文或译文短摘录】，摘录须来自材料且便于核对。',
+  '不要把叙述里的普通数字写成引用；不要编造原文中没有的内容；材料不足时请明确说明。',
   '使用简体中文回答，除非用户要求其它语言。',
 ].join('')
 
 const MAX_CHARS_PER_CALL = 12000
+
+/** In-memory translation jobs so clients can poll after disconnect/refresh. */
+const activeTranslationJobs = new Map()
+
+function setTranslationJob(hash, patch) {
+  const key = String(hash || '').toLowerCase()
+  if (!/^[a-f0-9]{64}$/.test(key)) return
+  const prev = activeTranslationJobs.get(key) || {
+    hash: key,
+    running: false,
+    page: null,
+    pageCount: null,
+    message: '',
+    updatedAt: Date.now(),
+  }
+  const next = {
+    ...prev,
+    ...patch,
+    hash: key,
+    updatedAt: Date.now(),
+  }
+  activeTranslationJobs.set(key, next)
+  return next
+}
+
+function clearTranslationJob(hash) {
+  const key = String(hash || '').toLowerCase()
+  const prev = activeTranslationJobs.get(key)
+  if (!prev) return
+  // Keep a finished record so a client can tell "already finished" from "not started yet".
+  activeTranslationJobs.set(key, { ...prev, running: false, updatedAt: Date.now() })
+}
+
+function getTranslationJob(hash) {
+  const key = String(hash || '').toLowerCase()
+  return activeTranslationJobs.get(key) || null
+}
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -95,6 +138,7 @@ const MAX_CHARS_PER_CALL = 12000
 export function apply(ctx) {
   const routes = [
     [TRANSLATE_PATH, ['POST'], 'buffered', (req) => handleTranslate(ctx, req)],
+    [TRANSLATE_JOB_PATH, ['GET'], 'buffered', (req) => handleTranslateJob(req)],
     [CHAT_PATH, ['POST'], 'buffered', (req) => handleChat(ctx, req)],
     [ARCHIVES_PATH, ['GET'], 'buffered', (req) => handleListArchives(req)],
     [ARCHIVE_PATH, ['GET'], 'buffered', (req) => handleGetArchive(req)],
@@ -141,6 +185,37 @@ async function servePdfjsAsset(filePath, contentType) {
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {Request} request
  */
+async function handleTranslateJob(request) {
+  try {
+    const url = new URL(request.url, 'http://localhost')
+    const hash = String(url.searchParams.get('hash') || '').trim().toLowerCase()
+    if (!/^[a-f0-9]{64}$/.test(hash)) {
+      return jsonResponse({ error: 'invalid_hash', message: '缺少有效的文献哈希' }, 400)
+    }
+    const job = getTranslationJob(hash)
+    const meta = await readMeta(hash).catch(() => null)
+    const pages = job?.running ? null : await readPages(hash).catch(() => [])
+    return jsonResponse({
+      ok: true,
+      hash,
+      running: Boolean(job?.running),
+      known: Boolean(job),
+      page: job?.page ?? null,
+      pageCount: job?.pageCount ?? meta?.pageCount ?? null,
+      message: job?.message || '',
+      updatedAt: job?.updatedAt || null,
+      translationIncompleteFrom: meta?.translationIncompleteFrom ?? null,
+      hasTranslation: Boolean(meta?.hasTranslation),
+      pageCountSaved: Array.isArray(pages) ? pages.length : (meta?.pageCount ?? null),
+    })
+  } catch (error) {
+    return jsonResponse({
+      error: 'job_status_error',
+      message: error instanceof Error ? error.message : String(error),
+    }, 500)
+  }
+}
+
 async function handleTranslate(ctx, request) {
   try {
     if (request.method !== 'POST') {
@@ -179,6 +254,13 @@ async function handleTranslate(ctx, request) {
     if (hashInput && hashInput !== sha256Hex(pdfBytes)) {
       return jsonResponse({ error: 'hash_mismatch', message: '内容哈希与 PDF 不一致' }, 400)
     }
+    if (getTranslationJob(hash)?.running) {
+      return jsonResponse({
+        error: 'already_running',
+        message: '这篇文献正在翻译，请等待当前翻译结束',
+        hash,
+      }, 409)
+    }
 
     const encoder = new TextEncoder()
     let streamClosed = false
@@ -198,13 +280,19 @@ async function handleTranslate(ctx, request) {
           try { controller.close() } catch { /* already closed */ }
         }
 
-        // Client disconnect must not discard completed pages. Model calls do not
-        // use request.signal; we only stop between pages after persisting progress.
+        // Client disconnect must not stop the job: finish remaining pages and
+        // persist each one. Stream writes become no-ops after the socket closes.
         let clientDisconnected = Boolean(request.signal?.aborted)
         const onAbort = () => { clientDisconnected = true }
         try {
           request.signal?.addEventListener?.('abort', onAbort)
 
+          setTranslationJob(hash, {
+            running: true,
+            page: null,
+            pageCount: null,
+            message: '正在解析 PDF…',
+          })
           send({ type: 'progress', phase: 'parsing', message: '正在解析 PDF…' })
 
           let pages
@@ -251,8 +339,20 @@ async function handleTranslate(ctx, request) {
 
           const pageIsComplete = (row) => {
             if (!row) return false
-            if (row.complete === true || row.skipped === true) return true
-            return typeof row.translation === 'string' && row.translation.trim().length > 0
+            if (row.skipped === true) return true
+            if (row.emptyReason === 'back_matter' || row.emptyReason === 'no_source') return true
+            const hasText = typeof row.translation === 'string' && row.translation.trim().length > 0
+            if (hasText) return true
+            // Empty translation with complete:true but no intentional reason is treated as
+            // incomplete so "继续翻译" can retry leaked / model-empty pages.
+            return false
+          }
+
+          const incompleteMarkerAfter = (lastPageIndex) => {
+            for (const row of translated) {
+              if (!pageIsComplete(row)) return row.index
+            }
+            return lastPageIndex < pages.length ? lastPageIndex + 1 : null
           }
 
           // If every page is already complete, treat this as a fresh full retranslation.
@@ -286,12 +386,17 @@ async function handleTranslate(ctx, request) {
             }
           }
 
+          setTranslationJob(hash, {
+            running: true,
+            page: null,
+            pageCount: pages.length,
+            message: '正在解析 PDF…',
+          })
+
           for (const page of pages) {
-            if (clientDisconnected) {
-              incompleteFrom = page.index
-              stopReason = 'disconnected'
-              break
-            }
+            // Do not stop on client disconnect — continue translating remaining pages.
+            // stopReason/disconnected path is kept only for unexpected early exits.
+            void clientDisconnected
 
             const existing = existingByIndex.get(page.index)
             if (pageIsComplete(existing)) {
@@ -303,8 +408,15 @@ async function handleTranslate(ctx, request) {
                 translation: typeof existing.translation === 'string' ? existing.translation : '',
                 skipped: Boolean(existing.skipped),
                 complete: true,
+                ...(existing.emptyReason ? { emptyReason: existing.emptyReason } : {}),
               }
               translated.push(kept)
+              setTranslationJob(hash, {
+                running: true,
+                page: page.index,
+                pageCount: pages.length,
+                message: `正在翻译第 ${page.index}/${pages.length} 页`,
+              })
               send({
                 type: 'progress',
                 phase: 'translating',
@@ -317,6 +429,12 @@ async function handleTranslate(ctx, request) {
               continue
             }
 
+            setTranslationJob(hash, {
+              running: true,
+              page: page.index,
+              pageCount: pages.length,
+              message: `正在翻译第 ${page.index}/${pages.length} 页`,
+            })
             send({
               type: 'progress',
               phase: 'translating',
@@ -332,10 +450,11 @@ async function handleTranslate(ctx, request) {
                 translation: '',
                 skipped: true,
                 complete: true,
+                emptyReason: 'no_source',
               }
               translated.push(row)
               send({ type: 'page', page: row, pageCount: pages.length })
-              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+              await persistProgress(incompleteMarkerAfter(page.index))
               continue
             }
 
@@ -347,10 +466,11 @@ async function handleTranslate(ctx, request) {
                 translation: '',
                 skipped: false,
                 complete: true,
+                emptyReason: 'back_matter',
               }
               translated.push(row)
               send({ type: 'page', page: row, pageCount: pages.length })
-              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+              await persistProgress(incompleteMarkerAfter(page.index))
               continue
             }
 
@@ -358,28 +478,75 @@ async function handleTranslate(ctx, request) {
               // Intentionally omit request.signal so a client idle/disconnect does not
               // abort the in-flight page and throw away work. Between-page checks above
               // still stop further pages after disconnect, after saving progress.
-              const translation = await translateText(ctx, {
+              let prevSourceTail = ''
+              let prevTranslationTail = ''
+              for (let pi = translated.length - 1; pi >= 0; pi -= 1) {
+                const prevRow = translated[pi]
+                if (!prevRow) continue
+                if (prevRow.sourceText) prevSourceTail = textTail(prevRow.sourceText, 500)
+                if (prevRow.translation) prevTranslationTail = textTail(prevRow.translation, 400)
+                if (prevSourceTail || prevTranslationTail) break
+              }
+              const page1Source = pages.find((p) => Number(p.index) === 1)?.sourceText
+                || translated.find((p) => Number(p.index) === 1)?.sourceText
+                || ''
+              const page1Translation = translated.find((p) => Number(p.index) === 1)?.translation || ''
+              const paperTitle = extractPaperTitleFromSource(page1Source)
+              const paperTitles = [
+                paperTitle,
+                extractPaperTitleFromTranslation(page1Translation),
+              ].filter(Boolean)
+
+              const runOnce = () => translateText(ctx, {
                 provider,
                 model,
                 reasoningEffort,
                 text: sourceForTranslation,
                 pageIndex: page.index,
+                prevSourceTail,
+                prevTranslationTail,
                 signal: undefined,
               })
+              let translation = stripRepeatedFrontMatter(
+                omitAuthorsAndAffiliations(await runOnce()),
+                { pageIndex: page.index, paperTitle, paperTitles, sourceText: sourceForTranslation },
+              )
+              if (!String(translation || '').trim()) {
+                translation = stripRepeatedFrontMatter(
+                  omitAuthorsAndAffiliations(await runOnce()),
+                  { pageIndex: page.index, paperTitle, paperTitles, sourceText: sourceForTranslation },
+                )
+              }
+              if (!String(translation || '').trim()) {
+                const row = {
+                  index: page.index,
+                  sourceText: page.sourceText,
+                  translation: '',
+                  skipped: false,
+                  complete: false,
+                  emptyReason: 'model_empty',
+                }
+                translated.push(row)
+                if (incompleteFrom == null) incompleteFrom = page.index
+                send({ type: 'page', page: row, pageCount: pages.length })
+                await persistProgress(incompleteMarkerAfter(page.index))
+                continue
+              }
               const row = {
                 index: page.index,
                 sourceText: page.sourceText,
-                translation: omitAuthorsAndAffiliations(translation),
+                translation,
                 skipped: false,
                 complete: true,
               }
               translated.push(row)
               send({ type: 'page', page: row, pageCount: pages.length })
-              await persistProgress(page.index < pages.length ? page.index + 1 : null)
+              await persistProgress(incompleteMarkerAfter(page.index))
             } catch (error) {
               incompleteFrom = page.index
               const message = `第 ${page.index} 页翻译失败：${error instanceof Error ? error.message : String(error)}`
               const meta = await persistProgress(incompleteFrom)
+              clearTranslationJob(hash)
               send({
                 type: 'error',
                 error: 'translation_error',
@@ -397,8 +564,10 @@ async function handleTranslate(ctx, request) {
           }
 
           if (stopReason === 'disconnected') {
+            // Kept for safety; normal disconnect no longer sets stopReason.
             const meta = await persistProgress(incompleteFrom)
             const lastSaved = incompleteFrom == null ? 0 : incompleteFrom - 1
+            clearTranslationJob(hash)
             send({
               type: 'incomplete',
               error: 'disconnected',
@@ -416,6 +585,31 @@ async function handleTranslate(ctx, request) {
           }
 
           omitBackMatterFromPages(translated, 'translation')
+          const firstIncomplete = translated.find((row) => !pageIsComplete(row))
+          const finalIncomplete = firstIncomplete ? firstIncomplete.index : null
+          const emptyPages = translated
+            .filter((row) => row && row.emptyReason === 'model_empty')
+            .map((row) => row.index)
+
+          if (finalIncomplete != null) {
+            const meta = await persistProgress(finalIncomplete)
+            clearTranslationJob(hash)
+            send({
+              type: 'incomplete',
+              error: emptyPages.length ? 'empty_translation' : 'incomplete',
+              message: emptyPages.length
+                ? `第 ${emptyPages.join('、')} 页译文为空；已保存其它页，可继续翻译重试空页`
+                : `译文未完成，可从第 ${finalIncomplete} 页继续`,
+              pages: translated,
+              incompleteFrom: finalIncomplete,
+              hash,
+              archive: meta,
+              pageCount: pages.length,
+            })
+            close()
+            return
+          }
+
           send({ type: 'progress', phase: 'saving', message: '正在保存档案…' })
           let meta = null
           try {
@@ -437,6 +631,7 @@ async function handleTranslate(ctx, request) {
             }
           }
 
+          clearTranslationJob(hash)
           send({
             type: 'done',
             ok: true,
@@ -462,6 +657,11 @@ async function handleTranslate(ctx, request) {
           close()
         } finally {
           request.signal?.removeEventListener?.('abort', onAbort)
+          const job = getTranslationJob(hash)
+          if (job?.running) {
+            // Ensure we never leave a stuck running flag after unexpected exits.
+            clearTranslationJob(hash)
+          }
         }
       },
     })
@@ -924,17 +1124,19 @@ function assembleParagraphs(lines, colLeft) {
   return paras
 }
 
-function classify(line) {
+function classify(line, pageIndex = 1) {
   const t = line.text.replace(/\s+/g, ' ').trim()
   const compact = t.replace(/\s+/g, '')
-  if (line.h >= 12 && !/Sensors/i.test(t)) return 'title'
-  if (line.h >= 10 && line.h < 12) return 'author'
+  // Paper title / author lines only on page 1. Later pages: large type falls through to
+  // heading patterns or body, so section titles are not emitted as "# … ---".
+  if (pageIndex === 1 && line.h >= 12 && !/Sensors/i.test(t)) return 'title'
+  if (pageIndex === 1 && line.h >= 10 && line.h < 12) return 'author'
   if (/^ABSTRACT$/i.test(compact)) return 'abstract-label'
   if (/^ARTICLEINFO$/i.test(compact)) return 'info-label'
   if (/^Keywords:?$/i.test(t)) return 'keywords-label'
   if (/^Fig(?:ure)?\.?\s*S?\d+/i.test(t)) return 'caption'
   if (/^\d+\.\d+\.\s+\S/.test(t)) return 'subheading'
-  if (/^\d+\.\s+[A-Za-z]/.test(t)) return 'heading'
+  if (/^\d+\.\s+[\w\u4e00-\u9fff]/.test(t)) return 'heading'
   if (/Corresponding authors?/i.test(t) || /^E-mail addresses:/i.test(t)) return 'correspondence'
   if (line.h > 0 && line.h <= 6.7 && /University|Institute|Department|School|Division|Sweden|China|Kingdom/i.test(t)) return 'affiliation'
   return 'body'
@@ -958,7 +1160,7 @@ async function extractPdfPages(pdfBytes) {
     lines = lines.filter(l => !isNoise(l.text))
     // drop isolated affiliation markers and stray hyphens
     lines = lines.filter(l => !/^[a-d](?:\s+[a-d])*(?:\s*,\s*\*)?$/.test(l.text) && !/^[a-d],\*$/.test(l.text.replace(/\s/g, '')) && l.text !== '-' && l.text !== '−')
-    for (const l of lines) l.role = classify(l)
+    for (const l of lines) l.role = classify(l, index)
 
     const kwLabel = lines.find(l => l.role === 'keywords-label')
     const absLabel = lines.find(l => l.role === 'abstract-label')
@@ -1045,12 +1247,29 @@ async function extractPdfPages(pdfBytes) {
 async function translateText(ctx, input) {
   const chunks = splitText(input.text, MAX_CHARS_PER_CALL)
   const out = []
+  const continuity = []
+  if (Number(input.pageIndex) > 1) {
+    continuity.push('说明：这不是论文第 1 页。不要再次输出篇名、摘要或关键词；不要另起 # 全文标题。若本页从上一句中间开始，直接接着翻译。')
+  }
+  if (input.prevSourceTail) {
+    continuity.push('【衔接参考·上一页原文末尾·勿翻译】')
+    continuity.push(String(input.prevSourceTail))
+  }
+  if (input.prevTranslationTail) {
+    continuity.push('【衔接参考·上一页译文末尾·勿重复】')
+    continuity.push(String(input.prevTranslationTail))
+  }
+  if (continuity.length) continuity.push('【本页待译】')
+  const continuityBlock = continuity.length ? `${continuity.join('\n')}\n` : ''
+
   for (let i = 0; i < chunks.length; i += 1) {
     input.signal?.throwIfAborted?.()
     const chunk = chunks[i]
     const prefix = chunks.length > 1
       ? `（第 ${input.pageIndex} 页，片段 ${i + 1}/${chunks.length}）\n`
       : `（第 ${input.pageIndex} 页）\n`
+    // Continuity context only on the first chunk to avoid repeating long tails.
+    const head = i === 0 ? continuityBlock : ''
     const call = await ctx.llm.prepareCall({
       provider: input.provider,
       model: input.model,
@@ -1062,7 +1281,7 @@ async function translateText(ctx, input) {
       system: SYSTEM_PROMPT,
       messages: [{
         role: 'user',
-        content: [{ type: 'text', text: `${prefix}${chunk}` }],
+        content: [{ type: 'text', text: `${head}${prefix}${chunk}` }],
       }],
       signal: input.signal,
     }
@@ -1076,6 +1295,160 @@ async function translateText(ctx, input) {
     out.push(normalizeTranslationMarkdown(text))
   }
   return out.filter(Boolean).join('\n\n')
+}
+
+
+function textTail(text, maxChars) {
+  const source = String(text || '').trim()
+  if (!source) return ''
+  if (source.length <= maxChars) return source
+  return source.slice(-maxChars)
+}
+
+function extractPaperTitleFromSource(sourceText) {
+  const match = String(sourceText || '').match(/^#\s+(.+)$/m)
+  return match ? match[1].replace(/\s+/g, ' ').trim() : ''
+}
+
+function extractPaperTitleFromTranslation(translation) {
+  const lines = String(translation || '').split('\n')
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (/^#\s+/.test(trimmed) && !/^##/.test(trimmed)) {
+      return trimmed.replace(/^#\s+/, '').replace(/\s+/g, ' ').trim()
+    }
+  }
+  return ''
+}
+
+function titleLineText(line) {
+  let text = String(line || '').trim()
+  text = text.replace(/^#{1,6}\s+/, '')
+  text = text.replace(/^\*\*(.+)\*\*$/, '$1')
+  text = text.replace(/^__(.+)__$/, '$1')
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function lineMatchesPaperTitle(line, titles) {
+  const text = titleLineText(line)
+  if (!text) return false
+  const norm = normHeadingText(text)
+  return titles.some((title) => title && normHeadingText(title) === norm)
+}
+
+function sourceContainsPaperTitle(sourceText, titles) {
+  const source = String(sourceText || '')
+  if (!source.trim() || !titles.length) return false
+  const normSource = normHeadingText(source)
+  for (const title of titles) {
+    const norm = normHeadingText(title)
+    if (norm && normSource.includes(norm)) return true
+  }
+  const h1 = source.match(/^#\s+(.+)$/m)
+  if (!h1) return false
+  return titles.some((title) => headingsRoughlyEqual(h1[1], title))
+}
+
+function normHeadingText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function headingsRoughlyEqual(a, b) {
+  const left = normHeadingText(a)
+  const right = normHeadingText(b)
+  if (!left || !right) return false
+  if (left === right) return true
+  if (left.length >= 8 && right.includes(left)) return true
+  if (right.length >= 8 && left.includes(right)) return true
+  return false
+}
+
+function sourceHasMarkdownH1Title(sourceText, paperTitle) {
+  const match = String(sourceText || '').match(/^#\s+(.+)$/m)
+  if (!match) return false
+  return headingsRoughlyEqual(match[1], paperTitle)
+}
+
+function sourceHasLeadingSection(sourceText, pattern) {
+  const head = String(sourceText || '').trimStart().slice(0, 240)
+  return pattern.test(head)
+}
+
+/**
+ * Drop duplicated paper title / abstract / keywords that models often re-emit on later pages.
+ * The repeated title may appear after a cross-page continuation, not only at the page start.
+ * Does not remove section headings, and does not touch page 1.
+ */
+function stripRepeatedFrontMatter(translation, { pageIndex, paperTitle, paperTitles, sourceText }) {
+  if (Number(pageIndex) <= 1) return translation
+  const titles = [...new Set([
+    ...(Array.isArray(paperTitles) ? paperTitles : []),
+    paperTitle,
+  ].map((t) => String(t || '').replace(/\s+/g, ' ').trim()).filter(Boolean))]
+
+  let lines = String(translation || '').split('\n')
+
+  const consumeDivider = (i) => {
+    let j = i
+    while (j < lines.length && !lines[j].trim()) j += 1
+    if (j < lines.length && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[j])) {
+      j += 1
+      while (j < lines.length && !lines[j].trim()) j += 1
+    }
+    return j
+  }
+
+  const skipBlanks = (i) => {
+    let j = i
+    while (j < lines.length && !lines[j].trim()) j += 1
+    return j
+  }
+
+  const sourceHasTitle = sourceContainsPaperTitle(sourceText, titles)
+
+  // Remove repeated paper-title lines anywhere on a later page, including after a
+  // continuation paragraph. Match Markdown headings and standalone plain title lines.
+  if (titles.length && !sourceHasTitle) {
+    const kept = []
+    for (let n = 0; n < lines.length; n += 1) {
+      if (!lineMatchesPaperTitle(lines[n], titles)) {
+        kept.push(lines[n])
+        continue
+      }
+      // Drop a divider that immediately follows the repeated title.
+      let next = n + 1
+      while (next < lines.length && !lines[next].trim()) next += 1
+      if (next < lines.length && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[next])) {
+        n = next
+      }
+    }
+    lines = kept
+  }
+
+  const stripLeadingNamedSection = (labelRe, sourceRe) => {
+    let k = skipBlanks(0)
+    if (k >= lines.length) return
+    const label = lines[k].trim().replace(/^#+\s*/, '')
+    if (!labelRe.test(label)) return
+    if (sourceHasLeadingSection(sourceText, sourceRe)) return
+    k += 1
+    while (k < lines.length) {
+      const raw = lines[k]
+      if (/^#{1,6}\s+/.test(raw)) break
+      if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(raw)) {
+        k = consumeDivider(k)
+        break
+      }
+      k += 1
+    }
+    lines = lines.slice(k)
+  }
+
+  // Avoid \\b after CJK labels — JS word boundaries do not treat Han as word chars.
+  stripLeadingNamedSection(/^(?:摘要|abstract)(?:\s|$|：|:)/i, /^#{1,3}\s*(?:Abstract|摘要)\b/im)
+  stripLeadingNamedSection(/^(?:关键词|关键字|keywords?)(?:\s|$|：|:)/i, /^#{1,3}\s*(?:Keywords?|关键词|关键字)\b/im)
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').trim()
 }
 
 
