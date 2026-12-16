@@ -103,6 +103,13 @@ window.__ModuleLoader__.load({
       statusError: '翻译出错',
       cancelled: '已取消',
       pickPdf: '请选择 PDF 文件',
+      dropHint: '松开鼠标，打开这份 PDF',
+      dropSub: '与「选择文件」相同：按内容建立或恢复文献档案',
+      dropBusy: '翻译还在进行，请先停止或等它结束再拖入新的 PDF',
+      dropBadType: '只能拖入 PDF 文件（收到：{name}）',
+      dropUnknownType: '未知类型',
+      dropMultiple: '一次只打开一份文献，已打开其中的第一个 PDF',
+      dropReadFailed: '读取拖入的文件失败：{msg}',
       library: '文献库',
       libraryEmpty: '还没有保存的文献。用「选择文件」导入 PDF 后会自动建立档案。',
       libraryRefresh: '刷新',
@@ -217,6 +224,13 @@ window.__ModuleLoader__.load({
       statusError: 'Translation failed',
       cancelled: 'Cancelled',
       pickPdf: 'Please choose a PDF file',
+      dropHint: 'Release to open this PDF',
+      dropSub: 'Same as “Choose file”: creates or restores the archive by content',
+      dropBusy: 'Translation is running. Stop it or wait until it finishes before dropping a new PDF',
+      dropBadType: 'Only PDF files can be dropped (got: {name})',
+      dropUnknownType: 'unknown type',
+      dropMultiple: 'Only one document is opened at a time; opened the first PDF among the {n} files',
+      dropReadFailed: 'Could not read the dropped file: {msg}',
       library: 'Library',
       libraryEmpty: 'No saved documents yet. Import a PDF with “Choose file” to create an archive.',
       libraryRefresh: 'Refresh',
@@ -684,7 +698,13 @@ window.__ModuleLoader__.load({
         const style = document.createElement('style');
         style.id = id;
         style.textContent = `
-.lit-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+.lit-root{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+.lit-drop{position:absolute;inset:0;z-index:80;pointer-events:none;display:flex;align-items:center;justify-content:center;background:rgba(31,107,92,.10);border:2px dashed #1F6B5C;border-radius:12px;margin:6px}
+.lit-drop[data-blocked=true]{background:rgba(180,120,20,.10);border-color:#B47814}
+.lit-drop-inner{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1));border:1px solid #1F6B5C;border-radius:12px;padding:16px 24px;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.22);max-width:80%}
+.lit-drop[data-blocked=true] .lit-drop-inner{border-color:#B47814}
+.lit-drop-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:4px}
+.lit-drop-sub{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .lit-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 .lit-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .lit-btn,.lit-select,.lit-toggle,.lit-input,.lit-textarea{font:inherit;font-size:13px;border-radius:var(--dsw-radius-md,8px);border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);padding:6px 12px}
@@ -1768,6 +1788,9 @@ window.__ModuleLoader__.load({
     function LiteratureTranslationPage({ remote, modelsApi, t }) {
       useStyles();
       const fileInputRef = useRef(null);
+      const [dragActive, setDragActive] = useState(false);
+      const rootRef = useRef(null);
+      const windowDropRef = useRef(null);
       const leftRef = useRef(null);
       const rightRef = useRef(null);
       const pageElsRight = useRef(new Map());
@@ -2310,11 +2333,10 @@ window.__ModuleLoader__.load({
         }
       }, [persistArchive, refreshLibrary, t]);
 
-      const onFileChange = useCallback(async (event) => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
+      // 「选择文件」和把 PDF 拖进面板走同一条路：校验、先保存当前文献、再按内容哈希打开。
+      const openPickedFile = useCallback(async (file) => {
         if (!file) return;
-        if (file.type && file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+        if (file.type && file.type !== 'application/pdf' && !String(file.name || '').toLowerCase().endsWith('.pdf')) {
           setStatus({ tone: 'error', text: t('pickPdf') });
           return;
         }
@@ -2322,6 +2344,129 @@ window.__ModuleLoader__.load({
         const buffer = await file.arrayBuffer();
         await openBytes(buffer, file.name, { forceNew: false });
       }, [openBytes, t, flushSave]);
+
+      const onFileChange = useCallback(async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        await openPickedFile(file);
+      }, [openPickedFile]);
+
+      // 拖拽：借鉴数据分析插件的做法。dragenter/dragleave 会在子元素之间反复触发，
+      // 所以 dragleave 只看「离开后落到哪」：还在面板里就保持提示，落到外面才收起。
+      const isFileDrag = (ev) => {
+        const dt = ev.dataTransfer;
+        if (!dt) return false;
+        const types = dt.types ? Array.from(dt.types) : [];
+        return types.includes('Files');
+      };
+      const isPdfFile = (file) => {
+        if (!file) return false;
+        const name = String(file.name || '').toLowerCase();
+        return file.type === 'application/pdf' || name.endsWith('.pdf');
+      };
+      const onDragEnter = (ev) => {
+        if (!isFileDrag(ev)) return;
+        ev.preventDefault();
+        setDragActive(true);
+      };
+      const onDragOver = (ev) => {
+        if (!isFileDrag(ev)) return;
+        // 不拦下 dragover，浏览器会把 PDF 当成导航目标直接打开，当前页面和插件状态全丢
+        ev.preventDefault();
+        try { ev.dataTransfer.dropEffect = busy ? 'none' : 'copy'; } catch { /* ignore */ }
+      };
+      const onDragLeave = (ev) => {
+        if (!isFileDrag(ev)) return;
+        ev.preventDefault();
+        const next = ev.relatedTarget;
+        const root = ev.currentTarget;
+        if (next && root && typeof root.contains === 'function' && root.contains(next)) return;
+        setDragActive(false);
+      };
+      const handleDroppedFiles = async (files) => {
+        if (!files.length) return;
+        if (busy) {
+          // 「选择文件」按钮在翻译进行中是禁用的，拖入也一样不换文献
+          setStatus({ tone: 'warn', text: t('dropBusy') });
+          return;
+        }
+        const pdfs = files.filter(isPdfFile);
+        if (!pdfs.length) {
+          const first = files[0];
+          const label = first?.name || first?.type || t('dropUnknownType');
+          setStatus({ tone: 'error', text: t('dropBadType', { name: label }) });
+          return;
+        }
+        const file = pdfs[0];
+        try {
+          // 与「选择文件」共用 openPickedFile：先保存当前文献，再按内容哈希建立或恢复档案
+          await openPickedFile(file);
+        } catch (err) {
+          setStatus({ tone: 'error', text: t('dropReadFailed', { msg: err instanceof Error ? err.message : String(err) }) });
+          return;
+        }
+        if (files.length > 1) {
+          const note = t('dropMultiple', { n: String(files.length) });
+          setStatus(prev => ({ ...prev, text: prev && prev.text ? `${prev.text}；${note}` : note }));
+        }
+        if (libraryOpen) { setLibraryOpen(false); setLibraryConfirmDelete(null); }
+      };
+
+      const onDrop = (ev) => {
+        const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
+        if (!files.length && !isFileDrag(ev)) return;
+        ev.preventDefault();
+        // 不让 drop 冒泡到 dsh 文档级的附件拖放处理，免得同一份 PDF 又被当成对话附件
+        ev.stopPropagation();
+        setDragActive(false);
+        void handleDroppedFiles(files);
+      };
+      windowDropRef.current = handleDroppedFiles;
+
+      // 「拖进窗口」：文献翻译面板显示期间，落在面板以外（如侧边栏）的文件拖放也由这里接手，
+      // 否则浏览器会直接打开该文件、离开 dsh 页面。面板卸载（切到别的面板）后监听随之移除。
+      useEffect(() => {
+        const fileDrag = (ev) => {
+          const dt = ev.dataTransfer;
+          if (!dt) return false;
+          const types = dt.types ? Array.from(dt.types) : [];
+          return types.includes('Files');
+        };
+        const insidePanel = (ev) => {
+          const root = rootRef.current;
+          return Boolean(root && ev.target instanceof Node && root.contains(ev.target));
+        };
+        const onWinOver = (ev) => {
+          if (!fileDrag(ev) || insidePanel(ev)) return;
+          ev.preventDefault();
+          try { ev.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+          setDragActive(true);
+        };
+        const onWinLeave = (ev) => {
+          if (!fileDrag(ev)) return;
+          const leftWindow = ev.relatedTarget == null && (ev.clientX <= 0 || ev.clientY <= 0
+            || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight);
+          if (leftWindow) setDragActive(false);
+        };
+        const onWinDrop = (ev) => {
+          const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
+          if ((!files.length && !fileDrag(ev)) || insidePanel(ev)) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          setDragActive(false);
+          void windowDropRef.current?.(files);
+        };
+        window.addEventListener('dragenter', onWinOver);
+        window.addEventListener('dragover', onWinOver);
+        window.addEventListener('dragleave', onWinLeave);
+        window.addEventListener('drop', onWinDrop);
+        return () => {
+          window.removeEventListener('dragenter', onWinOver);
+          window.removeEventListener('dragover', onWinOver);
+          window.removeEventListener('dragleave', onWinLeave);
+          window.removeEventListener('drop', onWinDrop);
+        };
+      }, []);
 
       const openFromLibrary = useCallback(async (item) => {
         if (!item?.hash || libraryBusy) return;
@@ -2990,7 +3135,22 @@ window.__ModuleLoader__.load({
 
       const citedNotes = notes.filter(n => citedIds.includes(n.id));
 
-      return h('div', { className: 'lit-root', 'data-panel': PANEL_ID },
+      return h('div', {
+        className: 'lit-root',
+        'data-panel': PANEL_ID,
+        ref: rootRef,
+        'data-dragging': dragActive ? '1' : undefined,
+        onDragEnter,
+        onDragOver,
+        onDragLeave,
+        onDrop,
+      },
+        dragActive ? h('div', { className: 'lit-drop', 'data-drop-zone': '1', 'data-blocked': busy ? 'true' : undefined },
+          h('div', { className: 'lit-drop-inner' },
+            h('div', { className: 'lit-drop-title' }, busy ? t('dropBusy') : t('dropHint')),
+            h('div', { className: 'lit-drop-sub' }, t('dropSub')),
+          ),
+        ) : null,
         h('div', { className: 'lit-toolbar' },
           h('div', { className: 'lit-group' },
             h('input', {
