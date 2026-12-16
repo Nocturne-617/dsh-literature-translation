@@ -2,29 +2,31 @@
 
 在 DeepSeek Harness Web 侧边栏增加「文献翻译」主面板：导入本地 PDF、选择已配置模型、翻译为简体中文；在**原文 PDF** 上划词标记与记笔记，并使用**仅属于当前文献**的临时对话。每篇文献按 PDF **内容哈希**自动归档，支持导出与删除。
 
-包版本：`1.8.0`  
+包版本：`1.9.0`  
 包名：`@local/dsh-literature-translation`
 
 ## 路径
 
 - 源码目录：本仓库根目录（clone 到哪就以哪里为准）
-- GitHub：`https://github.com/Nocturne-617/dsh-literature-translation`（私有）
+- GitHub：`https://github.com/Nocturne-617/dsh-literature-translation`
+
+可以直接从 GitHub 安装，不必先把源码下载到本地。
 
 ## 安装到 web profile
 
-依赖：插件目录下需要有 `node_modules/pdfjs-dist`（Host 用它抽取 PDF 文本并向前端提供 pdf.js）。若缺失，Host 侧会报 `Cannot find module 'pdfjs-dist/legacy/build/pdf.mjs'` 且插件不激活；在插件目录执行 `npm ci --omit=dev`（或 `npm install --omit=dev`）即可。
-
-本地目录（link 安装，改源码即生效）：
+推荐直接从 GitHub 安装：
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-dsh plugin --profile web add /path/to/dsh-literature-translation
+dsh plugin --profile web add github:Nocturne-617/dsh-literature-translation
 ```
 
-或使用 GitHub（需本机 git 有权访问私有仓库）：
+插件需要 `pdfjs-dist`（Host 用它抽取 PDF 文本并向前端提供 pdf.js）。若安装后 Host 侧报 `Cannot find module 'pdfjs-dist/legacy/build/pdf.mjs'` 且插件不激活，说明依赖没有装上，需要在已安装的插件目录执行 `npm ci --omit=dev`（或 `npm install --omit=dev`）。
+
+如果改用本地下载的目录安装，插件目录下需要有 `node_modules/pdfjs-dist`。若缺失，Host 侧会报 `Cannot find module 'pdfjs-dist/legacy/build/pdf.mjs'` 且插件不激活；在插件目录执行 `npm ci --omit=dev`（或 `npm install --omit=dev`）即可。本地目录是 link 安装，改源码即生效：
 
 ```bash
-dsh plugin --profile web add github:Nocturne-617/dsh-literature-translation
+dsh plugin --profile web add /path/to/dsh-literature-translation
 ```
 
 若正在运行的 `dsh web` 未通过 HMR 加载新包，请重启一次（不要重复启动多个实例）：
@@ -33,15 +35,15 @@ dsh plugin --profile web add github:Nocturne-617/dsh-literature-translation
 dsh web
 ```
 
-也可在 Web UI：**插件 → 添加插件 → 选择本地目录**，指向本目录。
+也可在 Web UI：**插件 → 添加插件 → 选择本地目录**，指向已下载的插件目录。从 GitHub 安装请用上面的命令。
 
 ## 安装到桌面端（desktop profile）
 
-官方桌面端使用独立的 `desktop` profile，和命令行的 `web` profile 分开。装进 `web` 的插件不会出现在桌面端。安装命令比 web 多一个 `desktop`。
+官方桌面端使用独立的 `desktop` profile，和命令行的 `web` profile 分开。装进 `web` 的插件不会出现在桌面端。
 
 先启动一次桌面端，让它初始化 desktop profile，然后完全退出。再用桌面端自带的 `dsh` 命令安装。普通 npm 安装的 `dsh` 不能修改 desktop profile。
 
-使用 GitHub（需本机 git 有权访问私有仓库）：
+推荐直接从 GitHub 安装：
 
 ```bash
 dsh plugin --profile desktop add github:Nocturne-617/dsh-literature-translation
@@ -53,7 +55,7 @@ dsh plugin --profile desktop add github:Nocturne-617/dsh-literature-translation
 dsh plugin --profile desktop add /path/to/dsh-literature-translation
 ```
 
-装好后重新打开桌面端。也可以在桌面端的「插件」页面安装。
+装好后重新打开桌面端。也可以在桌面端的「插件」页面安装本地目录。
 
 卸载：
 
@@ -61,12 +63,11 @@ dsh plugin --profile desktop add /path/to/dsh-literature-translation
 dsh plugin --profile desktop remove @local/dsh-literature-translation
 ```
 
-
 ## 更新插件
 
-`dsh plugin` 会把后面的参数原样转发给该 profile 目录里的 pnpm。GitHub 安装会在 `pnpm-lock.yaml` 里钉到某个 commit；本地 link 安装则指向你本机的源码目录。
+`dsh plugin` 会把后面的参数原样转发给该 profile 目录里的 pnpm。从 GitHub 安装时，`pnpm-lock.yaml` 会钉在当时的某个 commit；本地 link 安装则指向你本机的源码目录。
 
-### 常规更新（当初用 GitHub 安装）
+### 从 GitHub 安装后的更新
 
 只再执行一次 `add github:...` **通常不会**拉到新提交（lockfile 仍钉在旧 commit，pnpm 会显示 Already up to date）。需要先移除再添加：
 
@@ -85,13 +86,20 @@ dsh plugin --profile desktop add github:Nocturne-617/dsh-literature-translation
 
 ### 本地下载 / link 安装后的更新
 
-若安装时用的是本地下载的目录（`dsh plugin --profile web add /path/to/dsh-literature-translation` 或桌面端的 `dsh plugin --profile desktop add /path/to/dsh-literature-translation`，profile 里是 `link:...`），**只要用新版文件替换该目录内容即可**，不必再执行 `add`。如果这份源码是 git clone 下来的，先在该目录执行 `git pull`，再确认依赖。依赖若有变更，在插件目录执行：
+若安装时用的是本地下载的目录（`dsh plugin --profile web add /path/to/dsh-literature-translation` 或桌面端的 `dsh plugin --profile desktop add /path/to/dsh-literature-translation`，profile 里是 `link:...`），**只要用新版文件替换该目录内容即可**，不必再执行 `add`。如果这份源码是 git clone 下来的，先在该目录执行 `git pull`。依赖若有变更，在插件目录执行：
 
 ```bash
 npm ci --omit=dev
 ```
 
 （或 `npm install --omit=dev`。）
+
+如果当初是本地下载安装，之后想改成直接从 GitHub 安装和更新，先移除再按上面的 GitHub 命令添加：
+
+```bash
+dsh plugin --profile web remove @local/dsh-literature-translation
+dsh plugin --profile web add github:Nocturne-617/dsh-literature-translation
+```
 
 ### 更新后是否要重启
 
@@ -182,6 +190,8 @@ dsh plugin --profile web remove @local/dsh-literature-translation
 
 ## 变更记录
 
+- 1.9.0：
+  - 安装和更新说明改为以直接从 GitHub 安装为主：web 端和桌面端都给出 `github:Nocturne-617/dsh-literature-translation` 的安装命令，不再写仓库为私有、或需要本机 git 有权访问私有仓库。本地下载目录的安装方式保留。从 GitHub 安装后的更新仍是先移除再添加，因为只再执行一次 add 通常不会拉到新提交。另说明如何从本地下载安装改成从 GitHub 安装。
 - 1.8.0：
   - 支持把 PDF 拖进窗口打开，效果与「选择文件」相同：按文件内容建立或恢复该文献的档案。拖着文件悬停时，面板显示「松开鼠标，打开这份 PDF」。文献翻译面板打开期间，文件落在面板以外也会打开，浏览器不会直接打开文件并离开页面。拖入的不是 PDF 时提示且当前文献不变；一次拖入多个文件时只打开其中第一个 PDF；翻译进行中时不更换文献，并提示先停止或等翻译结束。文献库打开时拖入 PDF，打开后会关闭文献库。
 - 1.7.0：
