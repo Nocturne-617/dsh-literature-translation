@@ -219,7 +219,7 @@ dsh plugin --profile web remove @local/dsh-literature-translation
 
 ## 兼容性
 
-- `engines.dsh`：`>=0.2.0 <0.4.0`。1.1.1 在 dsh `0.3.0-alpha.1` 上验证；旧版接口保留为后备，但未在 `0.2.2-rc.5` 上重新测试（0.3.0-alpha.1 为 npm `alpha` 标签；`latest` 标签仍为 0.2.2-rc.5）。
+- `engines.dsh`：`>=0.2.0 <0.5.0`。上界从 `<0.4.0` 放宽，使正式版 dsh 0.4.0 仍在声明范围内；0.4.0-alpha.1 仍接受客户端的点号关联服务键名，因此暂不改成冒号写法，以免旧版 dsh 无法识别。1.1.1 在 dsh `0.3.0-alpha.1` 上验证；旧版接口保留为后备，但未在 `0.2.2-rc.5` 上重新测试（0.3.0-alpha.1 为 npm `alpha` 标签；`latest` 标签仍为 0.2.2-rc.5）。
 - 1.1.1 适配：dsh 0.2.3-alpha.3 起模型目录从 `remote.session.modelCatalog()` 移到 `remote.models.catalog()`，插件优先使用新接口、旧接口作后备。
 - 1.6.0 修复：`remote.models` 不再写进客户端 `inject`。cordis 的 `inject` 没有任何「可选服务」写法（数组或“服务名 → 拦截配置”的对象形式都算必需要求），声明了没有提供方的服务会让入口永久 pending；因此该命名空间改为运行时用 `ctx.get('remote.models')` 取值。装好后侧边栏不出现、启动日志里出现 `pending (waiting for service: remote.models)` 的情况即由此修复。
 - 1.1.1 修复：PDF 渲染容器内原本有 React 管理的「渲染中」占位节点，pdf.js 清空容器后 React 卸载时报 `removeChild` 错误并使面板空白；现将占位节点移到容器之外。
